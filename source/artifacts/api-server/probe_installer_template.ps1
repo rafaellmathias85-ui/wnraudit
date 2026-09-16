@@ -1,16 +1,24 @@
 #Requires -Version 2.0
+# ==============================================================
 # WNR Audit Security Probe v1.0
-# Cliente: %%DISPLAY_NAME%%
+# Cliente  : %%DISPLAY_NAME%%
 # Gerado em: %%GENERATED_AT%%
-# Isolamento: instalacao em C:\Program Files\WNRAudit-Probe\ — nao conflita com WinnerRMM-Legacy
+#
+# COMO EXECUTAR (como Administrador):
+#   Opcao A - PowerShell Admin:
+#     powershell.exe -ExecutionPolicy Bypass -File ".\Instalar_WNRAudit_Probe_%%DISPLAY_NAME%%.ps1"
+#   Opcao B - Desbloquear o arquivo:
+#     Clique direito no arquivo > Propriedades > marcar "Desbloquear" > OK
+#     Depois: clique direito > Executar com o PowerShell
+# ==============================================================
 <#
 .SYNOPSIS
-    WNR Audit Security Probe — Instalador
+    WNR Audit Security Probe - Instalador
     Winner Tecnologia / WTI Corp
 
 .DESCRIPTION
-    Instala o agente de segurança WNR Audit como tarefa agendada (SYSTEM).
-    Requer execução como Administrador.
+    Instala o agente de seguranca WNR Audit como tarefa agendada (SYSTEM).
+    Requer execucao como Administrador.
 
 #>
 
@@ -19,7 +27,7 @@ param(
 )
 
 $PROBE_TOKEN   = "%%PROBE_TOKEN%%"
-$API_URL       = "https://wnrtecnologia.com.br/wnraudit/api"
+$API_URL       = "https://wnrtecnologia.com.br/wnraudit/app/api"
 $INSTALL_DIR   = "C:\Program Files\WNRAudit-Probe"
 $AGENT_SCRIPT  = Join-Path $INSTALL_DIR "probe_agent.ps1"
 $LOG_FILE      = Join-Path $INSTALL_DIR "probe_agent.log"
@@ -27,7 +35,7 @@ $TASK_AGENT    = "WNRAuditProbeAgent"
 $TASK_WATCHDOG = "WNRAuditProbeWatchdog"
 $WATCHDOG_SCRIPT = Join-Path $INSTALL_DIR "probe_watchdog.ps1"
 
-# ─── Privilege check ─────────────────────────────────────────────────────────
+# --- Privilege check ---------------------------------------------------------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[ERRO] Execute este script como Administrador." -ForegroundColor Red
@@ -43,7 +51,7 @@ function Write-Log {
 }
 
 
-# ─── Uninstall ───────────────────────────────────────────────────────────────
+# --- Uninstall ---------------------------------------------------------------
 if ($Uninstall) {
     Write-Host "Removendo WNR Audit Security Probe..."
     schtasks /Delete /TN $TASK_AGENT    /F 2>$null | Out-Null
@@ -58,7 +66,7 @@ if ($PROBE_TOKEN.Length -lt 32) {
     exit 1
 }
 
-# ─── Install ──────────────────────────────────────────────────────────────────
+# --- Install ------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== WNR Audit Security Probe ===" -ForegroundColor Cyan
 Write-Host "Cliente : %%DISPLAY_NAME%%"
@@ -68,16 +76,30 @@ Write-Host ""
 
 if (-not (Test-Path $INSTALL_DIR)) { New-Item -ItemType Directory -Path $INSTALL_DIR -Force | Out-Null }
 
-# Protect directory: SYSTEM + Admins full, Users read-only
-$acl = Get-Acl $INSTALL_DIR
-$acl.SetAccessRuleProtection($true, $false)
-$rule1 = New-Object System.Security.AccessControl.FileSystemAccessRule("SYSTEM","FullControl","Allow")
-$rule2 = New-Object System.Security.AccessControl.FileSystemAccessRule("Administrators","FullControl","Allow")
-$rule3 = New-Object System.Security.AccessControl.FileSystemAccessRule("Users","ReadAndExecute","Allow")
-$acl.SetAccessRule($rule1); $acl.SetAccessRule($rule2); $acl.SetAccessRule($rule3)
-Set-Acl -Path $INSTALL_DIR -AclObject $acl -ErrorAction SilentlyContinue
+# Repair ownership/ACL in case a previous install left an empty DACL
+try {
+    & takeown.exe /F $INSTALL_DIR /R /D Y 2>$null | Out-Null
+    & icacls.exe $INSTALL_DIR /grant "${env:USERNAME}:(F)" /T 2>$null | Out-Null
+} catch {}
 
-# Store token encrypted with DPAPI (LocalMachine scope — only decryptable on this machine)
+# Protect directory using well-known SIDs (language-independent)
+try {
+    $sidSystem = [System.Security.Principal.SecurityIdentifier]"S-1-5-18"      # SYSTEM
+    $sidAdmins = [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"  # Administrators
+    $sidUsers  = [System.Security.Principal.SecurityIdentifier]"S-1-5-32-545"  # Users
+    $inherit   = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit,ObjectInherit"
+    $propag    = [System.Security.AccessControl.PropagationFlags]::None
+    $acl = Get-Acl $INSTALL_DIR
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSystem, "FullControl",    $inherit, $propag, "Allow")))
+    $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdmins, "FullControl",    $inherit, $propag, "Allow")))
+    $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidUsers,  "ReadAndExecute", $inherit, $propag, "Allow")))
+    Set-Acl -Path $INSTALL_DIR -AclObject $acl
+} catch {
+    Write-Log "Aviso: nao foi possivel configurar ACL personalizada: $_" "WARN"
+}
+
+# Store token encrypted with DPAPI (LocalMachine scope - only decryptable on this machine)
 Add-Type -AssemblyName System.Security
 $tokenBytes = [System.Text.Encoding]::UTF8.GetBytes($PROBE_TOKEN)
 $encrypted  = [System.Security.Cryptography.ProtectedData]::Protect(
@@ -88,10 +110,10 @@ $secureDir = Join-Path $INSTALL_DIR "secure"
 if (-not (Test-Path $secureDir)) { New-Item -ItemType Directory -Path $secureDir -Force | Out-Null }
 [System.IO.File]::WriteAllBytes((Join-Path $secureDir "probe_token.dat"), $encrypted)
 
-# ─── Agent script ─────────────────────────────────────────────────────────────
+# --- Agent script -------------------------------------------------------------
 $agentCode = @"
 #Requires -Version 2.0
-# WNR Audit Security Probe — Agent
+# WNR Audit Security Probe - Agent
 Add-Type -AssemblyName System.Security
 
 `$API_URL     = "$API_URL"
@@ -297,7 +319,7 @@ function Invoke-ProbeNetworkScan {
 
     `$totalChecks++
     if (`$openPorts -contains 161) {
-        `$findings += @{ controlId="NET.1.6"; title="SNMP exposto (161/UDP)"; category="Exposicao de Servicos"; severity="high"; description="SNMP respondendo em `${TargetIp}:161. Community strings padrao possivelmente ativas."; rationale="SNMPv1/v2c sem autenticacao criptografica. Community strings interceptaveis."; remediation="Mude community strings. Migre para SNMPv3 com SHA+AES. Restrinja por ACL."; references=@("CIS Benchmark — SNMP","NIST SP 800-115"); affectedResource="`${TargetIp}:161"; evidence=@{port=161;open=`$true} }
+        `$findings += @{ controlId="NET.1.6"; title="SNMP exposto (161/UDP)"; category="Exposicao de Servicos"; severity="high"; description="SNMP respondendo em `${TargetIp}:161. Community strings padrao possivelmente ativas."; rationale="SNMPv1/v2c sem autenticacao criptografica. Community strings interceptaveis."; remediation="Mude community strings. Migre para SNMPv3 com SHA+AES. Restrinja por ACL."; references=@("CIS Benchmark - SNMP","NIST SP 800-115"); affectedResource="`${TargetIp}:161"; evidence=@{port=161;open=`$true} }
     } else { `$passedChecks++ }
 
     `$totalChecks++
@@ -371,14 +393,14 @@ function Invoke-ProbeNetworkScan {
     return @{ findings=`$findings; totalChecks=`$totalChecks; passedChecks=`$passedChecks; openPorts=`$openPorts }
 }
 
-# ─── Main loop ────────────────────────────────────────────────────────────────
+# --- Main loop ----------------------------------------------------------------
 Write-Log "WNR Audit Security Probe v`$VERSION iniciado (PID: `$PID)"
 `$startTime = Get-Date
 
 while (`$true) {
     Write-Heartbeat
     if ((Get-Date) -gt `$startTime.AddHours(`$RECYCLE_HOURS)) {
-        Write-Log "Reciclagem programada — reiniciando agente"
+        Write-Log "Reciclagem programada - reiniciando agente"
         exit 0
     }
     try {
@@ -406,7 +428,7 @@ while (`$true) {
 
 Set-Content -Path $AGENT_SCRIPT -Value $agentCode -Encoding UTF8
 
-# ─── Watchdog script ──────────────────────────────────────────────────────────
+# --- Watchdog script ----------------------------------------------------------
 $watchdogCode = @"
 # WNR Audit Probe Watchdog
 `$HEARTBEAT = "$INSTALL_DIR\health\heartbeat.json"
@@ -416,12 +438,12 @@ $watchdogCode = @"
 
 function Write-Log { param([string]`$Msg); `$ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"; Add-Content -Path `$LOG_FILE -Value "[`$ts][WATCHDOG] `$Msg" -Encoding UTF8 -ErrorAction SilentlyContinue }
 
-if (-not (Test-Path `$HEARTBEAT)) { Write-Log "Heartbeat ausente — iniciando agente"; Start-ScheduledTask -TaskName `$TASK_NAME -ErrorAction SilentlyContinue; exit 0 }
+if (-not (Test-Path `$HEARTBEAT)) { Write-Log "Heartbeat ausente - iniciando agente"; Start-ScheduledTask -TaskName `$TASK_NAME -ErrorAction SilentlyContinue; exit 0 }
 
 `$hb  = Get-Content `$HEARTBEAT -Raw | ConvertFrom-Json -ErrorAction SilentlyContinue
 `$age = (Get-Date) - [datetime]`$hb.ts
 if (`$age.TotalMinutes -gt `$MAX_AGE) {
-    Write-Log "Heartbeat com `$([int]`$age.TotalMinutes)min de atraso — reiniciando"
+    Write-Log "Heartbeat com `$([int]`$age.TotalMinutes)min de atraso - reiniciando"
     Stop-Process -Id `$hb.pid -Force -ErrorAction SilentlyContinue
     Start-ScheduledTask -TaskName `$TASK_NAME -ErrorAction SilentlyContinue
 }
@@ -429,15 +451,34 @@ if (`$age.TotalMinutes -gt `$MAX_AGE) {
 
 Set-Content -Path $WATCHDOG_SCRIPT -Value $watchdogCode -Encoding UTF8
 
-# ─── Scheduled tasks ──────────────────────────────────────────────────────────
-$psExe        = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-$agentArgs    = "-ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$AGENT_SCRIPT`""
-$watchdogArgs = "-ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$WATCHDOG_SCRIPT`""
+# --- Scheduled tasks ----------------------------------------------------------
+$psExe = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
-schtasks /Create /TN $TASK_AGENT    /TR "$psExe $agentArgs"    /SC ONSTART /RU SYSTEM /RL HIGHEST /F 2>&1 | Out-Null
-schtasks /Create /TN $TASK_WATCHDOG /TR "$psExe $watchdogArgs" /SC MINUTE /MO 5 /RU SYSTEM /RL HIGHEST /F 2>&1 | Out-Null
+try {
+    $principal  = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
+    $settingsAgent = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
 
-Start-ScheduledTask -TaskName $TASK_AGENT -ErrorAction SilentlyContinue
+    $actionAgent   = New-ScheduledTaskAction -Execute $psExe `
+        -Argument "-ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$AGENT_SCRIPT`""
+    $triggerBoot  = New-ScheduledTaskTrigger -AtStartup
+    $triggerLogon = New-ScheduledTaskTrigger -AtLogOn
+    Register-ScheduledTask -TaskName $TASK_AGENT -Action $actionAgent `
+        -Trigger @($triggerBoot, $triggerLogon) `
+        -Principal $principal -Settings $settingsAgent -Force -ErrorAction Stop | Out-Null
+
+    $actionWatchdog = New-ScheduledTaskAction -Execute $psExe `
+        -Argument "-ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$WATCHDOG_SCRIPT`""
+    $triggerWatchdog = New-ScheduledTaskTrigger -RepetitionInterval (New-TimeSpan -Minutes 5) -Once -At (Get-Date)
+    $settingsWatchdog = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 4)
+    Register-ScheduledTask -TaskName $TASK_WATCHDOG -Action $actionWatchdog -Trigger $triggerWatchdog `
+        -Principal $principal -Settings $settingsWatchdog -Force -ErrorAction Stop | Out-Null
+
+    Start-ScheduledTask -TaskName $TASK_AGENT -ErrorAction Stop
+} catch {
+    Write-Host "[ERRO] Falha ao criar tarefas agendadas: $_" -ForegroundColor Red
+    exit 1
+}
 
 Write-Host ""
 Write-Host "Probe instalado com sucesso!" -ForegroundColor Green

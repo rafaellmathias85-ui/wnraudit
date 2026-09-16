@@ -29,14 +29,6 @@ import NewTenant from "@/pages/tenants/new";
 import TenantDetail from "@/pages/tenants/detail";
 import ScanDetail from "@/pages/scans/detail";
 import FindingDetail from "@/pages/findings/detail";
-import FirewallsList from "@/pages/firewalls/list";
-import NewFirewall from "@/pages/firewalls/new";
-import FirewallDetail from "@/pages/firewalls/detail";
-import ServersList from "@/pages/servers/list";
-import NewServer from "@/pages/servers/new";
-import ServerDetail from "@/pages/servers/detail";
-import DeviceScanDetail from "@/pages/device-scans/detail";
-import { DeviceType } from "@workspace/api-client-react";
 import AccessPending from "@/pages/access-pending";
 import UsersList from "@/pages/users/list";
 import ExternalList from "@/pages/external/list";
@@ -55,6 +47,8 @@ import PhishingSmtp from "@/pages/phishing/smtp";
 import AwarenessModulesList from "@/pages/awareness/list";
 import AwarenessModuleDetail from "@/pages/awareness/module-detail";
 import ProbesList from "@/pages/probes";
+import ProbeDetail from "@/pages/probes/detail";
+import ProbeScanDetail from "@/pages/probes/scan-detail";
 
 import { AppShell } from "@/components/layout/app-shell";
 
@@ -266,66 +260,10 @@ function Router() {
         )}
       </Route>
 
-      <Route path="/firewalls">
-        <AuthenticatedRoute>
-          <FirewallsList />
-        </AuthenticatedRoute>
-      </Route>
-
-      <Route path="/firewalls/new">
-        <AuthenticatedRoute>
-          <NewFirewall />
-        </AuthenticatedRoute>
-      </Route>
-
-      <Route path="/firewalls/:deviceId">
-        {(params) => (
-          <AuthenticatedRoute>
-            <FirewallDetail deviceId={params.deviceId as string} />
-          </AuthenticatedRoute>
-        )}
-      </Route>
-
-      <Route path="/firewall-scans/:scanId">
-        {(params) => (
-          <AuthenticatedRoute>
-            <DeviceScanDetail scanId={params.scanId as string} deviceType={DeviceType.firewall} />
-          </AuthenticatedRoute>
-        )}
-      </Route>
-
-      <Route path="/servers">
-        <AuthenticatedRoute>
-          <ServersList />
-        </AuthenticatedRoute>
-      </Route>
-
-      <Route path="/servers/new">
-        <AuthenticatedRoute>
-          <NewServer />
-        </AuthenticatedRoute>
-      </Route>
-
-      <Route path="/servers/:deviceId">
-        {(params) => (
-          <AuthenticatedRoute>
-            <ServerDetail deviceId={params.deviceId as string} />
-          </AuthenticatedRoute>
-        )}
-      </Route>
-
       <Route path="/admin-console">
         <AuthenticatedRoute>
           <AdminConsole />
         </AuthenticatedRoute>
-      </Route>
-
-      <Route path="/server-scans/:scanId">
-        {(params) => (
-          <AuthenticatedRoute>
-            <DeviceScanDetail scanId={params.scanId as string} deviceType={DeviceType.server} />
-          </AuthenticatedRoute>
-        )}
       </Route>
 
       <Route path="/external">
@@ -410,6 +348,22 @@ function Router() {
         </AuthenticatedRoute>
       </Route>
 
+      <Route path="/probes/:probeId">
+        {(params) => (
+          <AuthenticatedRoute>
+            <ProbeDetail probeId={params.probeId as string} />
+          </AuthenticatedRoute>
+        )}
+      </Route>
+
+      <Route path="/probe-scans/:scanId">
+        {(params) => (
+          <AuthenticatedRoute>
+            <ProbeScanDetail scanId={params.scanId as string} />
+          </AuthenticatedRoute>
+        )}
+      </Route>
+
       <Route path="/awareness">
         <AuthenticatedRoute>
           <AwarenessModulesList />
@@ -422,6 +376,20 @@ function Router() {
             <AwarenessModuleDetail moduleId={params.moduleId as string} />
           </AuthenticatedRoute>
         )}
+      </Route>
+
+      {/* Redirects para rotas removidas */}
+      <Route path="/firewalls/:rest*">
+        <RedirectTo to="/probes" />
+      </Route>
+      <Route path="/servers/:rest*">
+        <RedirectTo to="/probes" />
+      </Route>
+      <Route path="/firewall-scans/:rest*">
+        <RedirectTo to="/probes" />
+      </Route>
+      <Route path="/server-scans/:rest*">
+        <RedirectTo to="/probes" />
       </Route>
 
       <Route component={NotFound} />

@@ -185,3 +185,26 @@ export const probeScanJobsTable = pgTable("probe_scan_jobs", {
 });
 
 export type ProbeScanJob = typeof probeScanJobsTable.$inferSelect;
+
+export const probeTargetsTable = pgTable("probe_targets", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  probeId: uuid("probe_id")
+    .notNull()
+    .references(() => probeRegistrationsTable.id, { onDelete: "cascade" }),
+  customerId: uuid("customer_id")
+    .notNull()
+    .references(() => customersTable.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  ip: text("ip").notNull(),
+  // server | firewall | router | switch | other
+  type: text("type").notNull().default("server"),
+  notes: text("notes"),
+  model: text("model"),
+  serialNumber: text("serial_number"),
+  software: text("software"),
+  lastScanAt: timestamp("last_scan_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type ProbeTarget = typeof probeTargetsTable.$inferSelect;

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "wouter";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -8,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
-import { Cpu, Plus, Trash2, Download, Copy, Check, Wifi, WifiOff, Clock } from "lucide-react";
+import { Cpu, Plus, Trash2, Download, Copy, Check, Wifi, WifiOff, Clock, ChevronRight } from "lucide-react";
 import { apiFetch, apiBase } from "@/lib/apiFetch";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -34,6 +35,7 @@ function StatusBadge({ status }: { status: Probe["status"] }) {
 export default function ProbesList() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [, setLocation] = useLocation();
   const [isNewOpen, setIsNewOpen] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [newToken, setNewToken] = useState<string | null>(null);
@@ -149,7 +151,7 @@ export default function ProbesList() {
               <p className="text-xs text-muted-foreground">1. Feche este diálogo e clique em <strong>Instalar</strong> na lista para baixar o script assinado com o token embutido.</p>
               <p className="text-xs text-muted-foreground">2. Execute no cliente como <strong>Administrador</strong>:</p>
               <code className="block text-xs font-mono bg-background rounded px-2 py-1 mt-1">
-                .\ Instalar_WNRAudit_Probe.ps1
+                .\Instalar_WNRAudit_Probe.ps1
               </code>
               <p className="text-xs text-muted-foreground mt-1">O token já está embutido no arquivo baixado — não é necessário passar parâmetros.</p>
             </div>
@@ -184,7 +186,7 @@ export default function ProbesList() {
 
       {isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {[1,2,3].map(i => <Skeleton key={i} className="h-40" />)}
+          {[1, 2, 3].map(i => <Skeleton key={i} className="h-40" />)}
         </div>
       ) : probes.length === 0 ? (
         <Card>
@@ -204,12 +206,17 @@ export default function ProbesList() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {probes.map((probe) => (
-            <Card key={probe.id} className={probe.status === "online" ? "border-success/30" : ""}>
+            <Card
+              key={probe.id}
+              className={`cursor-pointer transition-shadow hover:shadow-md ${probe.status === "online" ? "border-success/30" : ""}`}
+              onClick={() => setLocation(`/probes/${probe.id}`)}
+            >
               <CardHeader className="pb-2">
                 <div className="flex items-center gap-2 mb-1">
                   <Cpu className="h-4 w-4 shrink-0 text-muted-foreground" />
                   <span className="font-medium text-sm truncate flex-1">{probe.displayName}</span>
                   <StatusBadge status={probe.status} />
+                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
                 </div>
               </CardHeader>
               <CardContent className="pt-0 space-y-1">
@@ -227,7 +234,7 @@ export default function ProbesList() {
                     ? `Visto ${formatDistanceToNow(new Date(probe.lastSeenAt), { addSuffix: true, locale: ptBR })}`
                     : "Nunca conectado"}
                 </p>
-                <div className="flex gap-2 pt-2">
+                <div className="flex gap-2 pt-2" onClick={(e) => e.stopPropagation()}>
                   <Button
                     variant="outline"
                     size="sm"
