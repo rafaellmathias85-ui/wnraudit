@@ -22,10 +22,19 @@ async function fetchClerkProfile(
   }
 }
 
-export const SUPER_ADMIN_EMAILS = [
-  "rafaellmathias85@gmail.com",
-  "rafael@wticorp.com.br",
-];
+function loadSuperAdminEmails(): string[] {
+  const raw = process.env.SUPER_ADMIN_EMAILS ?? "";
+  const list = raw.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  if (list.length === 0) {
+    // Falha ruidosa: sem essa lista ninguém pode ser super_admin.
+    throw new Error(
+      "SUPER_ADMIN_EMAILS não configurado — defina a variável de ambiente antes de iniciar o servidor."
+    );
+  }
+  return list;
+}
+
+export const SUPER_ADMIN_EMAILS: string[] = loadSuperAdminEmails();
 
 function isSuperAdminEmail(email: string): boolean {
   return SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());
