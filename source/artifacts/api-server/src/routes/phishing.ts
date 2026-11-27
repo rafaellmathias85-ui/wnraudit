@@ -11,18 +11,52 @@ import {
   phishingEventsTable,
   phishingSmtpConfigsTable,
   awarenessModulesTable,
+  awarenessCompletionsTable,
 } from "@workspace/db";
 import { requireAuth } from "../middlewares/requireAuth";
-import { sendPhishingEmail, verifySmtpCredentials } from "../lib/phishingMailer";
+import { enderecoRemetente, nomeRemetente, remetenteDireto, verifySmtpCredentials } from "../lib/phishingMailer";
 import { logger } from "../lib/logger";
 import { decryptSecret, encryptSecret } from "../lib/msProvisioner";
 import { getOAuthClientSecretForClientId } from "../lib/oauth";
+import { ExoConnectorError } from "../lib/exoConnector";
+import {
+  ROTULO_ENTREGA, conferirEntrega, configurarEntrega, dispararCampanha, enviarTesteEntrega, estadoEntrega, materializarTema,
+  resultadoTesteEntrega, sincronizarFuncionarios,
+} from "../lib/phishingDelivery";
+import { podeGravarNaCaixa } from "../lib/phishingInject";
 
 const router: IRouter = Router();
 
+// Texto vindo do banco dentro do HTML do relatório (nomes, e-mails, departamentos)
+const esc = (s: unknown) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/** Token app-only do Graph para o tenant do cliente (credenciais guardadas no Audit). */
+async function tokenDoTenant(tenant: typeof microsoftTenantsTable.$inferSelect): Promise<string> {
+  const clientSecret = tenant.encryptedClientSecret
+    ? decryptSecret(tenant.encryptedClientSecret)
+    : getOAuthClientSecretForClientId(tenant.provisionedAppId);
+  if (!tenant.provisionedAppId || !clientSecret) throw Object.assign(new Error("Credenciais OAuth do tenant não configuradas."), { status: 503 });
+  const r = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(tenant.microsoftTenantId)}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: tenant.provisionedAppId, client_secret: clientSecret, grant_type: "client_credentials", scope: "https://graph.microsoft.com/.default" }),
+  });
+  const j = (await r.json()) as Record<string, unknown>;
+  if (!r.ok) throw Object.assign(new Error("Falha ao autenticar no Microsoft Graph."), { status: 502 });
+  return j.access_token as string;
+}
+
+/** Erro de rota com status (404/409/...) ou do conector Exchange (needsSetup). */
+function responderErro(res: import("express").Response, e: unknown) {
+  const err = e as Error & { status?: number };
+  if (e instanceof ExoConnectorError) { res.status(e.needsSetup ? 424 : 502).json({ error: e.message, needsSetup: e.needsSetup }); return; }
+  res.status(err.status ?? 500).json({ error: err.message ?? "Erro" });
+}
+
 // ─── Built-in Templates (seed) ──────────────────────────────────────────────
 
-const BUILTIN_TEMPLATES = [
+export const BUILTIN_TEMPLATES = [
   {
     name: "Microsoft 365 — Senha Expirando",
     category: "m365",
@@ -459,94 +493,11 @@ router.post(
       res.status(404).json({ error: "Tenant não encontrado ou não está conectado." });
       return;
     }
-
-    // Obter access token usando credenciais armazenadas do tenant
-    const clientSecret = tenant.encryptedClientSecret
-      ? decryptSecret(tenant.encryptedClientSecret)
-      : getOAuthClientSecretForClientId(tenant.provisionedAppId);
-
-    if (!tenant.provisionedAppId || !clientSecret) {
-      res.status(503).json({ error: "Credenciais OAuth do tenant não configuradas." });
-      return;
+    try {
+      res.json(await sincronizarFuncionarios(customer.id, tenantId, await tokenDoTenant(tenant)));
+    } catch (e) {
+      responderErro(res, e);
     }
-
-    const tokenRes = await fetch(
-      `https://login.microsoftonline.com/${encodeURIComponent(tenant.microsoftTenantId)}/oauth2/v2.0/token`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          client_id: tenant.provisionedAppId,
-          client_secret: clientSecret,
-          grant_type: "client_credentials",
-          scope: "https://graph.microsoft.com/.default",
-        }),
-      },
-    );
-    const tokenData = (await tokenRes.json()) as Record<string, unknown>;
-    if (!tokenRes.ok) {
-      res.status(502).json({ error: "Falha ao autenticar no Microsoft Graph." });
-      return;
-    }
-    const accessToken = tokenData.access_token as string;
-
-    // Buscar todos os usuários ativos com paginação
-    type GraphUser = { displayName?: string; mail?: string; userPrincipalName?: string; department?: string; accountEnabled?: boolean };
-    const graphUsers: GraphUser[] = [];
-    let nextLink: string | null =
-      "https://graph.microsoft.com/v1.0/users?$select=displayName,mail,userPrincipalName,department,accountEnabled&$top=999&$filter=accountEnabled eq true";
-
-    while (nextLink) {
-      const graphRes = await fetch(nextLink, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (!graphRes.ok) {
-        res.status(502).json({ error: "Falha ao buscar usuários no Microsoft Graph." });
-        return;
-      }
-      const page = (await graphRes.json()) as { value?: GraphUser[]; "@odata.nextLink"?: string };
-      graphUsers.push(...(page.value ?? []));
-      nextLink = page["@odata.nextLink"] ?? null;
-    }
-
-    // Normalizar: usar mail; fallback para userPrincipalName se não tiver @#EXT# (conta externa)
-    const candidates = graphUsers
-      .map((u) => {
-        const email = u.mail?.trim().toLowerCase() ||
-          (u.userPrincipalName && !u.userPrincipalName.includes("#EXT#")
-            ? u.userPrincipalName.trim().toLowerCase()
-            : null);
-        return email && u.displayName
-          ? { name: u.displayName.trim(), email, department: u.department?.trim() || null }
-          : null;
-      })
-      .filter((u): u is { name: string; email: string; department: string | null } => u !== null);
-
-    if (candidates.length === 0) {
-      res.json({ inserted: 0, skipped: 0, total: 0 });
-      return;
-    }
-
-    // Verificar e-mails já cadastrados para este customer (idempotente)
-    const existing = await db
-      .select({ email: phishingEmployeesTable.email })
-      .from(phishingEmployeesTable)
-      .where(eq(phishingEmployeesTable.customerId, customer.id));
-    const existingEmails = new Set(existing.map((r) => r.email.toLowerCase()));
-
-    const toInsert = candidates.filter((c) => !existingEmails.has(c.email));
-
-    if (toInsert.length > 0) {
-      await db.insert(phishingEmployeesTable).values(
-        toInsert.map((e) => ({ ...e, customerId: customer.id, tenantId })),
-      );
-    }
-
-    res.json({
-      inserted: toInsert.length,
-      skipped: candidates.length - toInsert.length,
-      total: candidates.length,
-    });
   },
 );
 
@@ -641,7 +592,8 @@ router.get("/phishing/campaigns", requireAuth, async (req, res): Promise<void> =
         .where(
           and(
             eq(phishingCampaignTargetsTable.campaignId, c.id),
-            eq(phishingEventsTable.eventType, "clicked"),
+            inArray(phishingEventsTable.eventType, ["clicked", "submitted"]),
+            eq(phishingEventsTable.humanVerified, true),
           ),
         );
       return { ...c, targetCount, clickCount };
@@ -651,15 +603,20 @@ router.get("/phishing/campaigns", requireAuth, async (req, res): Promise<void> =
   res.json(enriched);
 });
 
+// Criação simplificada (13/11/2026): cliente + tema. O remetente sai do tema (servidor da
+// Winner) e todos os funcionários ativos do cliente entram como alvos — se o cliente ainda
+// não tiver funcionários no módulo, eles são importados do Microsoft 365 na hora.
 router.post("/phishing/campaigns", requireAuth, async (req, res): Promise<void> => {
   const parsed = z
     .object({
       name: z.string().min(1),
       description: z.string().optional(),
-      senderName: z.string().min(1).default("Suporte TI"),
-      senderEmail: z.string().email(),
+      senderName: z.string().min(1).optional(),
+      senderEmail: z.string().email().optional(),
       authorizationNote: z.string().min(10, "Nota de autorização deve ter ao menos 10 caracteres"),
       tenantId: z.string().uuid().optional().nullable(),
+      templateId: z.string().min(1).optional(),
+      autoTargets: z.boolean().optional().default(true),
     })
     .safeParse(req.body);
   if (!parsed.success) {
@@ -667,27 +624,56 @@ router.post("/phishing/campaigns", requireAuth, async (req, res): Promise<void> 
     return;
   }
   const customer = req.customer!;
-  if (parsed.data.tenantId) {
-    const [tenant] = await db
-      .select({ id: microsoftTenantsTable.id })
+  const { templateId, autoTargets, ...dados } = parsed.data;
+  let tenant: typeof microsoftTenantsTable.$inferSelect | undefined;
+  if (dados.tenantId) {
+    [tenant] = await db
+      .select()
       .from(microsoftTenantsTable)
-      .where(
-        and(
-          eq(microsoftTenantsTable.id, parsed.data.tenantId),
-          eq(microsoftTenantsTable.customerId, customer.id),
-        ),
-      )
+      .where(and(eq(microsoftTenantsTable.id, dados.tenantId), eq(microsoftTenantsTable.customerId, customer.id)))
       .limit(1);
     if (!tenant) {
       res.status(400).json({ error: "Tenant não encontrado" });
       return;
     }
   }
-  const [created] = await db
-    .insert(phishingCampaignsTable)
-    .values({ ...parsed.data, customerId: customer.id, status: "draft" })
-    .returning();
-  res.status(201).json(created);
+  try {
+    const tema = templateId ? await materializarTema(customer.id, templateId) : null;
+    const senderEmail = enderecoRemetente(tema?.category) ?? dados.senderEmail;
+    if (!senderEmail) {
+      res.status(400).json({ error: "Escolha o e-mail remetente (SMTP)." });
+      return;
+    }
+    const [created] = await db
+      .insert(phishingCampaignsTable)
+      .values({
+        ...dados,
+        senderEmail,
+        senderName: dados.senderName ?? nomeRemetente(tema?.category),
+        templateId: tema?.id ?? null,
+        customerId: customer.id,
+        status: "draft",
+      })
+      .returning();
+
+    let alvos = 0;
+    if (autoTargets && tenant) {
+      const doTenant = () => db.select({ id: phishingEmployeesTable.id }).from(phishingEmployeesTable)
+        .where(and(eq(phishingEmployeesTable.customerId, customer.id), eq(phishingEmployeesTable.tenantId, tenant!.id)));
+      let funcs = await doTenant();
+      if (funcs.length === 0) {
+        await sincronizarFuncionarios(customer.id, tenant.id, await tokenDoTenant(tenant)).catch((e) => logger.warn({ err: e }, "Importação de funcionários na criação falhou"));
+        funcs = await doTenant();
+      }
+      if (funcs.length > 0) {
+        await db.insert(phishingCampaignTargetsTable).values(funcs.map((f) => ({ campaignId: created.id, employeeId: f.id, templateId: tema?.id ?? null })));
+      }
+      alvos = funcs.length;
+    }
+    res.status(201).json({ ...created, targetCount: alvos });
+  } catch (e) {
+    responderErro(res, e);
+  }
 });
 
 router.get("/phishing/campaigns/:campaignId", requireAuth, async (req, res): Promise<void> => {
@@ -729,6 +715,9 @@ router.get("/phishing/campaigns/:campaignId", requireAuth, async (req, res): Pro
       id: phishingCampaignTargetsTable.id,
       trackingToken: phishingCampaignTargetsTable.trackingToken,
       sentAt: phishingCampaignTargetsTable.sentAt,
+      sendError: phishingCampaignTargetsTable.sendError,
+      deliveryStatus: phishingCampaignTargetsTable.deliveryStatus,
+      deliveryCheckedAt: phishingCampaignTargetsTable.deliveryCheckedAt,
       employeeId: phishingCampaignTargetsTable.employeeId,
       employeeName: phishingEmployeesTable.name,
       employeeEmail: phishingEmployeesTable.email,
@@ -762,10 +751,91 @@ router.get("/phishing/campaigns/:campaignId", requireAuth, async (req, res): Pro
 
   const targetsWithEvents = targets.map((t) => ({
     ...t,
+    deliveryLabel: t.deliveryStatus ? (ROTULO_ENTREGA[t.deliveryStatus] ?? t.deliveryStatus) : null,
     events: eventsByTarget[t.id] ?? [],
   }));
 
-  res.json({ ...campaign, targets: targetsWithEvents });
+  // tema da campanha (o mesmo de todos os alvos)
+  const [tema] = await db
+    .select({ id: phishingTemplatesTable.id, name: phishingTemplatesTable.name, subject: phishingTemplatesTable.subject, category: phishingTemplatesTable.category })
+    .from(phishingTemplatesTable)
+    .innerJoin(phishingCampaignTargetsTable, eq(phishingCampaignTargetsTable.templateId, phishingTemplatesTable.id))
+    .where(eq(phishingCampaignTargetsTable.campaignId, campaignId))
+    .limit(1);
+
+  res.json({ ...campaign, tema: tema ?? null, modoDireto: Boolean(remetenteDireto()), targets: targetsWithEvents });
+});
+
+// ─── Entrega no Microsoft 365 do cliente ─────────────────────────────────────
+
+// GET /phishing/config — a tela usa para esconder o SMTP quando o envio é direto pelo servidor
+router.get("/phishing/config", requireAuth, async (_req, res): Promise<void> => {
+  const d = remetenteDireto();
+  res.json({ modoDireto: Boolean(d), dominio: d?.dominio ?? null });
+});
+
+async function tenantDoCliente(customerId: string, tenantId: string) {
+  const [t] = await db.select({ id: microsoftTenantsTable.id }).from(microsoftTenantsTable)
+    .where(and(eq(microsoftTenantsTable.id, tenantId), eq(microsoftTenantsTable.customerId, customerId))).limit(1);
+  return t ?? null;
+}
+
+// GET /phishing/tenants/:tenantId/delivery[?refresh=1] — entrega avançada configurada?
+router.get("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res): Promise<void> => {
+  const tenantId = req.params.tenantId as string;
+  if (!(await tenantDoCliente(req.customer!.id, tenantId))) { res.status(404).json({ error: "Tenant não encontrado" }); return; }
+  try {
+    // gravacaoDireta: o app do Audit grava direto na caixa (Mail.ReadWrite) — não depende de filtro
+    const [estado, gravacaoDireta] = await Promise.all([estadoEntrega(tenantId, req.query.refresh === "1"), podeGravarNaCaixa(tenantId)]);
+    res.json({ ...estado, gravacaoDireta });
+  } catch (e) { responderErro(res, e); }
+});
+
+// POST /phishing/tenants/:tenantId/delivery — configura a entrega avançada no tenant (≈30 s)
+router.post("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res): Promise<void> => {
+  const tenantId = req.params.tenantId as string;
+  if (!(await tenantDoCliente(req.customer!.id, tenantId))) { res.status(404).json({ error: "Tenant não encontrado" }); return; }
+  try { res.json(await configurarEntrega(tenantId)); } catch (e) { responderErro(res, e); }
+});
+
+async function campanhaDoCliente(customerId: string, campaignId: string) {
+  const [c] = await db.select({ id: phishingCampaignsTable.id }).from(phishingCampaignsTable)
+    .where(and(eq(phishingCampaignsTable.id, campaignId), eq(phishingCampaignsTable.customerId, customerId))).limit(1);
+  return c ?? null;
+}
+
+// GET /phishing/campaigns/:id/delivery-test[?refresh=1] — último teste de entrega (refresh lê o rastreio, ≈20 s)
+router.get("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (req, res): Promise<void> => {
+  const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
+  if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
+  try { res.json({ teste: await resultadoTesteEntrega(c.id, req.query.refresh === "1") }); } catch (e) { responderErro(res, e); }
+});
+
+// POST /phishing/campaigns/:id/delivery-test { employeeId } — envia 1 e-mail de teste para essa pessoa
+router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (req, res): Promise<void> => {
+  const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
+  if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
+  const employeeId = String((req.body ?? {}).employeeId ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(employeeId)) { res.status(400).json({ error: "Escolha quem recebe o teste" }); return; }
+  try { res.json({ teste: await enviarTesteEntrega(c.id, employeeId) }); } catch (e) { responderErro(res, e); }
+});
+
+// POST /phishing/campaigns/:id/resend — campanha ativa: entrega só para quem ainda não recebeu
+router.post("/phishing/campaigns/:campaignId/resend", requireAuth, async (req, res): Promise<void> => {
+  const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
+  if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
+  try {
+    await db.execute(sql`UPDATE phishing_campaign_targets SET send_error = NULL WHERE campaign_id = ${c.id} AND sent_at IS NULL`);
+    res.json(await dispararCampanha(c.id, { reenvio: true, via: "audit" }));
+  } catch (e) { responderErro(res, e); }
+});
+
+// POST /phishing/campaigns/:id/check-delivery — lê no Exchange do cliente onde cada e-mail caiu
+router.post("/phishing/campaigns/:campaignId/check-delivery", requireAuth, async (req, res): Promise<void> => {
+  const [c] = await db.select({ id: phishingCampaignsTable.id }).from(phishingCampaignsTable)
+    .where(and(eq(phishingCampaignsTable.id, req.params.campaignId as string), eq(phishingCampaignsTable.customerId, req.customer!.id))).limit(1);
+  if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
+  try { res.json(await conferirEntrega(c.id)); } catch (e) { responderErro(res, e); }
 });
 
 router.patch("/phishing/campaigns/:campaignId", requireAuth, async (req, res): Promise<void> => {
@@ -849,15 +919,17 @@ router.post(
       return;
     }
 
+    // só funcionários deste cliente, e sem repetir quem já é alvo
+    const validos = await db.select({ id: phishingEmployeesTable.id }).from(phishingEmployeesTable)
+      .where(and(eq(phishingEmployeesTable.customerId, customer.id), inArray(phishingEmployeesTable.id, parsed.data.employeeIds)));
+    const jaAlvos = new Set((await db.select({ e: phishingCampaignTargetsTable.employeeId }).from(phishingCampaignTargetsTable)
+      .where(eq(phishingCampaignTargetsTable.campaignId, campaign.id))).map((r) => r.e));
+    const novos = validos.filter((v) => !jaAlvos.has(v.id));
+    if (novos.length === 0) { res.status(201).json([]); return; }
+    const templateId = parsed.data.templateId && !parsed.data.templateId.startsWith("builtin-") ? parsed.data.templateId : campaign.templateId;
     const rows = await db
       .insert(phishingCampaignTargetsTable)
-      .values(
-        parsed.data.employeeIds.map((employeeId) => ({
-          campaignId: campaign.id,
-          employeeId,
-          templateId: parsed.data.templateId ?? null,
-        })),
-      )
+      .values(novos.map((v) => ({ campaignId: campaign.id, employeeId: v.id, templateId: templateId ?? null })))
       .returning();
     res.status(201).json(rows);
   },
@@ -889,134 +961,13 @@ router.post(
       res.status(404).json({ error: "Campanha não encontrada" });
       return;
     }
-    if (campaign.status === "active") {
-      res.status(409).json({ error: "Campanha já está ativa" });
-      return;
+    // rotina única de disparo (tela e CISO): lib/phishingDelivery.ts
+    try {
+      const r = await dispararCampanha(campaign.id, { templateId: campaignTemplateId, via: "audit" });
+      res.json({ status: r.status, targetCount: r.alvos, remetente: r.remetente });
+    } catch (e) {
+      responderErro(res, e);
     }
-
-    // Pre-resolve campaign-level template (fallback for targets without their own)
-    let fallbackTemplate: { subject: string; htmlBody: string } | null = null;
-    if (campaignTemplateId) {
-      if (campaignTemplateId.startsWith("builtin-")) {
-        const idx = parseInt(campaignTemplateId.replace("builtin-", ""), 10);
-        fallbackTemplate = BUILTIN_TEMPLATES[idx] ?? null;
-      } else {
-        const [tmpl] = await db
-          .select({ subject: phishingTemplatesTable.subject, htmlBody: phishingTemplatesTable.htmlBody })
-          .from(phishingTemplatesTable)
-          .where(
-            and(
-              eq(phishingTemplatesTable.id, campaignTemplateId),
-              eq(phishingTemplatesTable.customerId, customer.id),
-            ),
-          )
-          .limit(1);
-        fallbackTemplate = tmpl ?? null;
-      }
-    }
-
-    const targets = await db
-      .select({
-        id: phishingCampaignTargetsTable.id,
-        trackingToken: phishingCampaignTargetsTable.trackingToken,
-        templateId: phishingCampaignTargetsTable.templateId,
-        sentAt: phishingCampaignTargetsTable.sentAt,
-        employeeName: phishingEmployeesTable.name,
-        employeeEmail: phishingEmployeesTable.email,
-        templateSubject: phishingTemplatesTable.subject,
-        templateHtml: phishingTemplatesTable.htmlBody,
-        templateCategory: phishingTemplatesTable.category,
-      })
-      .from(phishingCampaignTargetsTable)
-      .innerJoin(
-        phishingEmployeesTable,
-        eq(phishingCampaignTargetsTable.employeeId, phishingEmployeesTable.id),
-      )
-      .leftJoin(
-        phishingTemplatesTable,
-        eq(phishingCampaignTargetsTable.templateId, phishingTemplatesTable.id),
-      )
-      .where(eq(phishingCampaignTargetsTable.campaignId, campaign.id));
-
-    if (targets.length === 0) {
-      res.status(400).json({ error: "A campanha não tem alvos cadastrados" });
-      return;
-    }
-
-    const trackingBaseUrl =
-      process.env.FRONTEND_BASE_URL?.replace(/\/wnraudit\/?$/, "") ||
-      "https://wnrtecnologia.com.br";
-
-    // Resolve SMTP config for this campaign's sender email (if configured in DB)
-    const [smtpConfig] = await db
-      .select()
-      .from(phishingSmtpConfigsTable)
-      .where(
-        and(
-          eq(phishingSmtpConfigsTable.customerId, customer.id),
-          eq(phishingSmtpConfigsTable.email, campaign.senderEmail),
-          eq(phishingSmtpConfigsTable.status, "verified"),
-        ),
-      )
-      .limit(1);
-
-    const smtpCreds = smtpConfig
-      ? { host: smtpConfig.smtpHost, port: smtpConfig.smtpPort, user: smtpConfig.smtpUser, pass: decryptSecret(smtpConfig.encryptedSmtpPass) }
-      : undefined; // falls back to env SMTP_HOST/USER/PASS
-
-    await db
-      .update(phishingCampaignsTable)
-      .set({ status: "active", startedAt: new Date(), updatedAt: new Date() })
-      .where(eq(phishingCampaignsTable.id, campaign.id));
-
-    // Fire and forget — send emails in background
-    (async () => {
-      for (const target of targets) {
-        if (target.sentAt) continue; // already sent
-        try {
-          // Per-target template takes precedence; fall back to campaign-level; then generic
-          const subject =
-            target.templateSubject ??
-            fallbackTemplate?.subject ??
-            `[Teste de Segurança] Ação necessária`;
-          const htmlBody =
-            target.templateHtml ??
-            fallbackTemplate?.htmlBody ??
-            `<p>Clique aqui: <a href="{{PHISHING_LINK}}">Link</a></p>{{TRACKING_PIXEL}}`;
-
-          await sendPhishingEmail({
-            to: target.employeeEmail,
-            toName: target.employeeName,
-            fromName: campaign.senderName,
-            fromEmail: campaign.senderEmail,
-            subject,
-            htmlBody,
-            trackingToken: target.trackingToken,
-            trackingBaseUrl,
-            smtpCreds,
-          });
-          await db
-            .update(phishingCampaignTargetsTable)
-            .set({ sentAt: new Date() })
-            .where(eq(phishingCampaignTargetsTable.id, target.id));
-          const captureStyle =
-            target.templateCategory ??
-            (campaignTemplateId?.startsWith("builtin-")
-              ? (BUILTIN_TEMPLATES[parseInt(campaignTemplateId.replace("builtin-", ""), 10)]?.category ?? "generic")
-              : "generic");
-          await db.insert(phishingEventsTable).values({
-            targetId: target.id,
-            eventType: "sent",
-            metadata: { captureStyle },
-          });
-        } catch (err) {
-          logger.error({ err, targetId: target.id }, "Failed to send phishing email");
-          // "failed" not tracked as phishing event — send failure is logged above
-        }
-      }
-    })().catch((err) => logger.error({ err }, "Dispatch loop failed"));
-
-    res.json({ status: "dispatching", targetCount: targets.length });
   },
 );
 
@@ -1083,6 +1034,7 @@ router.get(
         employeeEmail: phishingEmployeesTable.email,
         employeeDepartment: phishingEmployeesTable.department,
         sentAt: phishingCampaignTargetsTable.sentAt,
+        deliveryStatus: phishingCampaignTargetsTable.deliveryStatus,
       })
       .from(phishingCampaignTargetsTable)
       .innerJoin(phishingEmployeesTable, eq(phishingCampaignTargetsTable.employeeId, phishingEmployeesTable.id))
@@ -1137,21 +1089,19 @@ router.get(
       if (human.has("submitted")) return { label: "Submeteu credenciais", color: "#c62828" };
       if (human.has("clicked"))   return { label: "Clicou no link",        color: "#e65100" };
       if (all.has("reported"))    return { label: "Reportou ao TI",        color: "#2e7d32" };
-      if (all.has("opened") || all.has("clicked") || all.has("submitted"))
-                                  return { label: "Abriu o e-mail",        color: "#1565c0" };
-      if (all.has("sent"))        return { label: "Enviado / Não aberto",  color: "#6b7280" };
+      if (all.has("sent"))        return { label: "Não clicou",            color: "#6b7280" };
       return                             { label: "Aguardando envio",      color: "#9ca3af" };
     };
 
     const total     = targets.length;
     const sent      = targets.filter((t) => t.sentAt).length;
-    const opened    = targets.filter((t) => {
-      const evs = eventsByTarget.get(t.id);
-      return evs?.has("opened") || evs?.has("clicked") || evs?.has("submitted") || evs?.has("reported");
-    }).length;
-    const clicked   = targets.filter((t) => { const evs = eventsByTarget.get(t.id); return evs?.has("clicked") || evs?.has("submitted"); }).length;
-    const submitted = targets.filter((t) => eventsByTarget.get(t.id)?.has("submitted")).length;
-    const reported  = targets.filter((t) => eventsByTarget.get(t.id)?.has("reported")).length;
+    // Um conjunto só de números: ações humanas confirmadas. Sinais de scanner viram uma nota.
+    const clicked   = humanClicked;
+    const submitted = humanSubmitted;
+    const reported  = humanReported;
+    const conferidos = targets.filter((t) => t.deliveryStatus).length;
+    const naCaixa   = targets.filter((t) => t.deliveryStatus === "Delivered" || t.deliveryStatus === "Expanded").length;
+    const scannerCliques = targets.filter((t) => { const a = eventsByTarget.get(t.id); const h = humanEventsByTarget.get(t.id); return (a?.has("clicked") || a?.has("submitted")) && !(h?.has("clicked") || h?.has("submitted")); }).length;
 
     const fmtDate = (d: string | Date | null) =>
       d ? new Date(d).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
@@ -1187,7 +1137,7 @@ router.get(
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
-<title>Relatório — ${campaign.name}</title>
+<title>Relatório — ${esc(campaign.name)}</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'Segoe UI',Arial,sans-serif;color:#1e293b;background:#fff;font-size:13px;line-height:1.5}
@@ -1300,13 +1250,13 @@ tbody tr:last-child td{border-bottom:none}
 </div>
 
 <!-- TITLE BAR -->
-<div class="title-bar">Phishing Simulado — ${campaign.name}</div>
+<div class="title-bar">Phishing Simulado — ${esc(campaign.name)}</div>
 
 <!-- INFO GRID -->
 <div class="info-grid">
-  <div class="info-cell"><div class="info-label">Cliente</div><div class="info-value">${campaign.tenantDisplayName ?? "—"}</div></div>
+  <div class="info-cell"><div class="info-label">Cliente</div><div class="info-value">${esc(campaign.tenantDisplayName ?? "—")}</div></div>
   <div class="info-cell"><div class="info-label">Status</div><div class="info-value">${statusLabel}</div></div>
-  <div class="info-cell"><div class="info-label">Remetente simulado</div><div class="info-value">${campaign.senderName} &lt;${campaign.senderEmail}&gt;</div></div>
+  <div class="info-cell"><div class="info-label">Remetente simulado</div><div class="info-value">${esc(campaign.senderName)} &lt;${esc(campaign.senderEmail)}&gt;</div></div>
   <div class="info-cell"><div class="info-label">Início</div><div class="info-value">${fmtDate(campaign.startedAt)}</div></div>
   <div class="info-cell"><div class="info-label">Conclusão</div><div class="info-value">${fmtDate(campaign.completedAt)}</div></div>
   <div class="info-cell"><div class="info-label">Total de alvos</div><div class="info-value">${total} funcionário(s)</div></div>
@@ -1328,20 +1278,12 @@ tbody tr:last-child td{border-bottom:none}
   <!-- Stats row -->
   <div class="stats">
     <div class="stat"><div class="stat-n">${sent}</div><div class="stat-l">Enviados</div></div>
-    <div class="stat"><div class="stat-n" style="color:#1565c0">${opened}</div><div class="stat-l">Abriram</div></div>
+    <div class="stat"><div class="stat-n" style="color:#1565c0">${conferidos ? naCaixa : "—"}</div><div class="stat-l">Na caixa de entrada</div></div>
     <div class="stat"><div class="stat-n" style="color:#e65100">${clicked}</div><div class="stat-l">Clicaram</div></div>
-    <div class="stat"><div class="stat-n" style="color:#c62828">${submitted}</div><div class="stat-l">Submeteram cred.</div></div>
+    <div class="stat"><div class="stat-n" style="color:#c62828">${submitted}</div><div class="stat-l">Digitaram a senha</div></div>
     <div class="stat"><div class="stat-n" style="color:#16a34a">${reported}</div><div class="stat-l">Reportaram</div></div>
   </div>
-  <p class="note">Abriram / Clicaram incluem detecções de scanners de segurança (Microsoft Safe Links). Os números reais de humanos estão na seção abaixo.</p>
-
-  <!-- Human metrics -->
-  <div class="hm-row">
-    <div class="hm-card hm-risk"><div class="hm-n">${humanClicked}</div><div class="hm-l">Cliques humanos</div></div>
-    <div class="hm-card hm-risk"><div class="hm-n">${humanSubmitted}</div><div class="hm-l">Credenciais submetidas</div></div>
-    <div class="hm-card hm-good"><div class="hm-n">${humanReported}</div><div class="hm-l">Reportaram ao TI</div></div>
-    <div class="hm-card hm-neutral"><div class="hm-n">${Math.max(clicked - humanClicked, 0)}</div><div class="hm-l">Cliques de scanner</div></div>
-  </div>
+  <p class="note">Contamos só ações de pessoas (interação real na página).${scannerCliques ? ` ${scannerCliques} acesso(s) automático(s) de filtro de segurança foram descartados.` : ""}${conferidos ? ` Entrega conferida no Microsoft 365 do cliente: ${naCaixa} de ${conferidos} na caixa de entrada.` : ""}</p>
 
   <!-- Risk actors -->
   ${riskActors.length > 0 ? `
@@ -1349,16 +1291,16 @@ tbody tr:last-child td{border-bottom:none}
     <div class="alert-head">⚠️ Ações de risco confirmadas (${riskActors.length})</div>
     <ul class="alert-list">${riskActors.map((c) => `
       <li>
-        <span class="al-name">${c.name}</span>
-        <span class="al-mail">${c.email}</span>
+        <span class="al-name">${esc(c.name)}</span>
+        <span class="al-mail">${esc(c.email)}</span>
         <span class="al-tag ${c.submitted ? "tag-crit" : "tag-high"}">${c.submitted ? "Submeteu credenciais" : "Clicou no link"}</span>
         <span class="al-time">${c.at ? fmtDate(c.at) : "—"}</span>
       </li>`).join("")}
     </ul>
   </div>` : `
   <div class="alert-box alert-blue" style="margin-top:16px">
-    <div class="alert-head">✓ Nenhum clique humano confirmado</div>
-    <div style="font-size:12px;color:#075985">Eventos de scanner / Safe Links foram descartados. Nenhum funcionário clicou no link de phishing.</div>
+    <div class="alert-head">✓ Nenhum funcionário clicou no link</div>
+    <div style="font-size:12px;color:#075985">Acessos automáticos de filtros de segurança não contam como clique.</div>
   </div>`}
 
   <!-- Reporters -->
@@ -1367,8 +1309,8 @@ tbody tr:last-child td{border-bottom:none}
     <div class="alert-head">✓ Funcionários que reportaram corretamente (${reporters.length})</div>
     <ul class="alert-list">${reporters.map((r) => `
       <li>
-        <span class="al-name">${r.name}</span>
-        <span class="al-mail">${r.email}</span>
+        <span class="al-name">${esc(r.name)}</span>
+        <span class="al-mail">${esc(r.email)}</span>
         <span class="al-tag tag-good">Reportou ao TI</span>
         <span class="al-time">${r.at ? fmtDate(r.at) : "—"}</span>
       </li>`).join("")}
@@ -1383,7 +1325,7 @@ tbody tr:last-child td{border-bottom:none}
     <thead>
       <tr>
         <th>#</th><th>Nome</th><th>E-mail</th><th>Departamento</th>
-        <th>Resultado</th><th>Enviado em</th><th>Ação em</th>
+        <th>Resultado</th><th>Entrega</th><th>Enviado em</th><th>Ação em</th>
       </tr>
     </thead>
     <tbody>${targets.map((t, i) => {
@@ -1391,10 +1333,11 @@ tbody tr:last-child td{border-bottom:none}
       const actionAt = actionAtByTarget.get(t.id) ?? null;
       return `<tr>
         <td style="color:#cbd5e1;font-size:11px">${i + 1}</td>
-        <td style="font-weight:600">${t.employeeName}</td>
-        <td style="color:#64748b">${t.employeeEmail}</td>
-        <td style="color:#64748b">${t.employeeDepartment ?? "—"}</td>
+        <td style="font-weight:600">${esc(t.employeeName)}</td>
+        <td style="color:#64748b">${esc(t.employeeEmail)}</td>
+        <td style="color:#64748b">${esc(t.employeeDepartment ?? "—")}</td>
         <td><span class="badge" style="background:${s.color}18;color:${s.color}">${s.label}</span></td>
+        <td style="color:#64748b;font-size:11px">${t.deliveryStatus ? esc(ROTULO_ENTREGA[t.deliveryStatus] ?? t.deliveryStatus) : "—"}</td>
         <td style="color:#94a3b8;font-size:11px">${t.sentAt ? fmtDate(t.sentAt) : "—"}</td>
         <td style="font-size:11px${actionAt ? ";color:#c62828;font-weight:600" : ";color:#cbd5e1"}">${actionAt ? fmtDate(actionAt) : "—"}</td>
       </tr>`;
@@ -1421,7 +1364,7 @@ tbody tr:last-child td{border-bottom:none}
 
 // User-Agent fragments of known e-mail security scanners / link detonators.
 const SCANNER_UA_PATTERNS = [
-  "microsoft", "msoffice", "ms-office", "office365", "msnbot", "bingpreview",
+  "microsoft office", "skypeuripreview", "msoffice", "ms-office", "office365", "msnbot", "bingpreview",
   "python-requests", "python/", "curl/", "wget/", "go-http-client",
   "java/", "okhttp/", "libwww-perl", "axios/", "node-fetch", "got (",
   "headlesschrome", "headless", "phantomjs", "slurp", "proofpoint",
@@ -1429,18 +1372,21 @@ const SCANNER_UA_PATTERNS = [
   "cisco", "ironport", "fireeye", "urldefense", "safelinks",
 ];
 
-// Published Microsoft / Office 365 datacenter CIDR blocks used by Defender
-// (Safe Links detonation, EOP scanners, Outlook image proxy). Not exhaustive —
-// Microsoft publishes the authoritative list, but these cover the common
-// ranges that hit tracking endpoints. Kept as prefixes for cheap matching.
-const MICROSOFT_IP_PREFIXES = [
-  "40.", "13.", "20.", "52.", "104.", "51.", "137.116.", "168.61.", "168.62.",
-  "168.63.", "191.232.", "191.233.", "191.234.", "191.235.", "191.236.",
-  "191.237.", "191.238.", "191.239.", "23.96.", "23.97.", "23.98.", "23.99.",
-  "23.100.", "23.101.", "23.102.", "23.103.", "65.52.", "65.55.", "70.37.",
-  "94.245.", "111.221.", "131.253.", "132.245.", "157.55.", "157.56.",
-  "207.46.", "207.68.", "213.199.",
-];
+// Faixas dos servidores de e-mail da Microsoft (Exchange Online Protection), de onde vêm
+// as checagens automáticas de link e imagem. Antes era uma lista de prefixos amplos
+// ("104.", "13.", "20.", "52."...) que pegava a Cloudflare, AWS e Azure inteiros: um clique
+// real vindo de iCloud Private Relay/WARP (104.x, 172.6x) era descartado como scanner.
+// O sinal principal de pessoa é a interação na página; o IP só rebaixa.
+const MICROSOFT_EOP_CIDRS = ["40.92.0.0/15", "40.107.0.0/16", "52.100.0.0/14", "104.47.0.0/17", "40.93.0.0/16", "40.94.0.0/16", "52.238.78.88/32"];
+
+function ipNaFaixa(ip: string, cidr: string): boolean {
+  const [rede, bitsTxt] = cidr.split("/");
+  const n = (x: string) => x.split(".").reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;
+  const bits = Number(bitsTxt);
+  const mascara = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return (n(ip) & mascara) === (n(rede!) & mascara);
+}
 
 function normalizeIp(ip: string | undefined): string {
   if (!ip) return "";
@@ -1452,7 +1398,7 @@ function looksLikeMicrosoftScanner(ip: string | undefined, ua: string | undefine
   const cleanIp = normalizeIp(ip);
   const uaLower = (ua ?? "").toLowerCase();
   const uaMatch = SCANNER_UA_PATTERNS.some((p) => uaLower.includes(p));
-  const ipMatch = cleanIp !== "" && MICROSOFT_IP_PREFIXES.some((p) => cleanIp.startsWith(p));
+  const ipMatch = cleanIp !== "" && MICROSOFT_EOP_CIDRS.some((c) => ipNaFaixa(cleanIp, c));
   return uaMatch || ipMatch;
 }
 
@@ -1472,7 +1418,7 @@ function looksLikeMicrosoftScanner(ip: string | undefined, ua: string | undefine
  * (genuine pointer/scroll/key/touch). Server-side signals can only DEMOTE it,
  * never promote — so a scanner claiming humanity is still recorded as false.
  */
-async function recordEvent(
+export async function recordEvent(
   token: string,
   eventType: "opened" | "clicked" | "submitted" | "reported",
   metadata?: Record<string, unknown>,
@@ -1564,7 +1510,7 @@ router.get("/phishing/track/:token/open", async (req, res): Promise<void> => {
 // The capture page records "submitted" only when the user fills and submits the form.
 // Scanners follow this redirect but do not interact with the form inside the SPA.
 router.get("/phishing/track/:token/click", async (req, res): Promise<void> => {
-  const basePath = process.env.BASE_PATH ?? "/wnraudit/app/";
+  const basePath = process.env.BASE_PATH ?? "/audit/";
   res.redirect(302, `${basePath}phishing/capture/${encodeURIComponent(req.params.token as string)}`);
 });
 
@@ -1621,7 +1567,7 @@ router.post("/phishing/track/:token/interact", async (req, res): Promise<void> =
 // Events (opened + reported) are recorded by the SPA's useEffect via POST /report.
 // Scanners follow this redirect but cannot execute JavaScript, so no false events.
 router.get("/phishing/track/:token/report-email", async (req, res): Promise<void> => {
-  const basePath = process.env.BASE_PATH ?? "/wnraudit/app/";
+  const basePath = process.env.BASE_PATH ?? "/audit/";
   res.redirect(302, `${basePath}phishing/training/${encodeURIComponent(req.params.token as string)}?action=report`);
 });
 
@@ -1655,7 +1601,7 @@ router.post("/phishing/track/:token/submit", async (req, res): Promise<void> => 
     .where(eq(awarenessModulesTable.isBuiltIn, true))
     .limit(1);
 
-  const basePath = process.env.BASE_PATH ?? "/wnraudit/";
+  const basePath = process.env.BASE_PATH ?? "/audit/";
   if (module) {
     res.redirect(302, `${basePath}phishing/training/${token}?module=${module.id}`);
   } else {
@@ -1691,6 +1637,73 @@ router.get("/phishing/training/:token", async (req, res): Promise<void> => {
     .orderBy(awarenessModulesTable.createdAt);
 
   res.json({ employeeName: target.employeeName, modules });
+});
+
+// Training completion — public: the employee opens the training page without
+// logging into the Audit, so the tracking token identifies who completed it.
+router.post("/phishing/training/:token/complete", async (req, res): Promise<void> => {
+  const parsed = z
+    .object({
+      token: z.string().uuid(),
+      moduleId: z.string().uuid(),
+      score: z.number().int().min(0).max(100).optional(),
+    })
+    .safeParse({ ...req.body, token: req.params.token });
+  if (!parsed.success) {
+    res.status(400).json({ error: "Dados inválidos" });
+    return;
+  }
+  const { token, moduleId, score } = parsed.data;
+
+  const [target] = await db
+    .select({ employeeId: phishingCampaignTargetsTable.employeeId })
+    .from(phishingCampaignTargetsTable)
+    .where(eq(phishingCampaignTargetsTable.trackingToken, token))
+    .limit(1);
+  if (!target) {
+    res.status(404).json({ error: "Token inválido" });
+    return;
+  }
+
+  // Only the built-in modules shown on the training page can be completed here
+  const [module] = await db
+    .select({ id: awarenessModulesTable.id })
+    .from(awarenessModulesTable)
+    .where(and(eq(awarenessModulesTable.id, moduleId), eq(awarenessModulesTable.isBuiltIn, true)))
+    .limit(1);
+  if (!module) {
+    res.status(404).json({ error: "Módulo não encontrado" });
+    return;
+  }
+
+  // One completion per employee and module; a retake only updates the score
+  const [existing] = await db
+    .select({ id: awarenessCompletionsTable.id })
+    .from(awarenessCompletionsTable)
+    .where(
+      and(
+        eq(awarenessCompletionsTable.employeeId, target.employeeId),
+        eq(awarenessCompletionsTable.moduleId, moduleId),
+      ),
+    )
+    .limit(1);
+  if (existing) {
+    if (score !== undefined) {
+      await db
+        .update(awarenessCompletionsTable)
+        .set({ score, completedAt: new Date() })
+        .where(eq(awarenessCompletionsTable.id, existing.id));
+    }
+    res.json({ ok: true });
+    return;
+  }
+
+  await db.insert(awarenessCompletionsTable).values({
+    employeeId: target.employeeId,
+    moduleId,
+    score: score ?? null,
+  });
+  res.status(201).json({ ok: true });
 });
 
 export default router;

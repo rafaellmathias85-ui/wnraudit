@@ -38,6 +38,8 @@ export const phishingCampaignsTable = pgTable("phishing_campaigns", {
   senderName: text("sender_name").notNull().default("Suporte TI"),
   senderEmail: text("sender_email").notNull(),
   authorizationNote: text("authorization_note"),
+  // tema (template) escolhido na criação; os alvos herdam no disparo
+  templateId: uuid("template_id"),
   startedAt: timestamp("started_at", { withTimezone: true }),
   completedAt: timestamp("completed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -84,6 +86,11 @@ export const phishingCampaignTargetsTable = pgTable("phishing_campaign_targets",
   }),
   trackingToken: uuid("tracking_token").notNull().defaultRandom(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
+  // motivo da falha no envio (vazio quando enviou)
+  sendError: text("send_error"),
+  // rastreio do Exchange do cliente: Delivered | FilteredAsSpam | Quarantined | Failed | Pending
+  deliveryStatus: text("delivery_status"),
+  deliveryCheckedAt: timestamp("delivery_checked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

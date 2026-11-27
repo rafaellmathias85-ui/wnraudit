@@ -78,22 +78,36 @@ export default function TenantDetail({ tenantId }: { tenantId: string }) {
   const [showSecret, setShowSecret] = useState(false);
   const [showManualForm, setShowManualForm] = useState(false);
 
-  // Detectar retorno do fluxo OAuth da Microsoft (redirect de callback)
+  // Detectar retorno do fluxo OAuth da Microsoft (redirect de callback).
+  // O fluxo encadeia automaticamente o consentimento do app de escrita
+  // (WNR Audit – Management) logo depois do app de leitura, então também
+  // tratamos mgmt_success/mgmt_error pra avisar sobre esse segundo passo.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const oauthSuccess = params.get("oauth_success");
     const oauthError = params.get("oauth_error");
+    const mgmtSuccess = params.get("mgmt_success");
+    const mgmtError = params.get("mgmt_error");
     if (oauthSuccess === "true") {
       setConnectPhase("completed");
       queryClient.invalidateQueries({ queryKey: getGetTenantQueryKey(tenantId) });
       queryClient.invalidateQueries({ queryKey: getListTenantScansQueryKey(tenantId) });
+      if (mgmtSuccess === "true") {
+        toast({ title: "Consentimento de escrita concedido", description: "Acesso Condicional e Gerenciar Bibliotecas já podem fazer alterações neste tenant." });
+      } else if (mgmtError) {
+        toast({
+          title: "Tenant conectado, mas consentimento de escrita pendente",
+          description: decodeURIComponent(mgmtError),
+          variant: "destructive",
+        });
+      }
       window.history.replaceState({}, "", window.location.pathname);
     } else if (oauthError) {
       setConnectPhase("error");
       setConnectError(decodeURIComponent(oauthError));
       window.history.replaceState({}, "", window.location.pathname);
     }
-  }, [tenantId, queryClient]);
+  }, [tenantId, queryClient, toast]);
 
   const { data: tenant, isLoading: loadingTenant } = useGetTenant(tenantId, {
     query: { enabled: !!tenantId, queryKey: getGetTenantQueryKey(tenantId) },

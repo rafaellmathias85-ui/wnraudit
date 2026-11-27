@@ -8,21 +8,11 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ClerkProvider, SignIn, SignUp, Show } from "@clerk/react";
-
-const SignedIn = ({ children }: { children: React.ReactNode }) => (
-  <Show when="signed-in">{children}</Show>
-);
-const SignedOut = ({ children }: { children: React.ReactNode }) => (
-  <Show when="signed-out">{children}</Show>
-);
-import { ptBR } from "@clerk/localizations";
 
 import { useGetMe, getGetMeQueryKey } from "@workspace/api-client-react";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import NotFound from "@/pages/not-found";
-import Home from "@/pages/home";
 import Dashboard from "@/pages/dashboard";
 import TenantsList from "@/pages/tenants/list";
 import NewTenant from "@/pages/tenants/new";
@@ -30,7 +20,6 @@ import TenantDetail from "@/pages/tenants/detail";
 import ScanDetail from "@/pages/scans/detail";
 import FindingDetail from "@/pages/findings/detail";
 import AccessPending from "@/pages/access-pending";
-import UsersList from "@/pages/users/list";
 import ExternalList from "@/pages/external/list";
 import NewExternal from "@/pages/external/new";
 import ExternalDetail from "@/pages/external/detail";
@@ -49,6 +38,16 @@ import AwarenessModuleDetail from "@/pages/awareness/module-detail";
 import ProbesList from "@/pages/probes";
 import ProbeDetail from "@/pages/probes/detail";
 import ProbeScanDetail from "@/pages/probes/scan-detail";
+import AlertsList from "@/pages/alerts/list";
+import AlertDetailPage from "@/pages/alerts/detail";
+import AlertPoliciesPage from "@/pages/alerts/policies";
+import PostureDashboard from "@/pages/posture";
+import PostureAreaDetail from "@/pages/posture/area";
+import ConditionalAccessPage from "@/pages/posture/conditional-access";
+import LibrariesManager from "@/pages/libraries";
+import StorageOverview from "@/pages/storage";
+import GovernanceCatalog from "@/pages/governance";
+import EntraAdminsPage from "@/pages/entra-admins";
 
 import { AppShell } from "@/components/layout/app-shell";
 
@@ -67,28 +66,32 @@ const queryClient = new QueryClient({
   },
 });
 
-function PublicOnly({ children }: { children: React.ReactNode }) {
-  const [, setLocation] = useLocation();
-  return (
-    <>
-      <SignedOut>{children}</SignedOut>
-      <SignedIn>
-        <RedirectTo to="/dashboard" setLocation={setLocation} />
-      </SignedIn>
-    </>
-  );
+// Sem sessão válida (cookie de SSO emitido pelo Helpdesk), o Audit não tem
+// tela de login própria — quem autentica é o Helpdesk. Manda de volta para a
+// raiz do domínio (fora da SPA, por isso window.location e não o router).
+function bounceToHelpdesk() {
+  window.location.href = "/";
 }
 
 function HomeRoute() {
+  const [, setLocation] = useLocation();
+  const { data: me, isLoading, error } = useGetMe({
+    query: { queryKey: getGetMeQueryKey(), retry: 0 },
+  });
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (me && !error) {
+      setLocation("/dashboard");
+    } else {
+      bounceToHelpdesk();
+    }
+  }, [isLoading, me, error, setLocation]);
+
   return (
-    <>
-      <SignedOut>
-        <Home />
-      </SignedOut>
-      <SignedIn>
-        <RedirectTo to="/dashboard" />
-      </SignedIn>
-    </>
+    <div className="min-h-screen flex items-center justify-center p-6">
+      <Skeleton className="h-8 w-48" />
+    </div>
   );
 }
 
@@ -99,6 +102,7 @@ function GatedShell({
   children: React.ReactNode;
   requireSuperAdmin?: boolean;
 }) {
+  const [, setLocation] = useLocation();
   const { data: me, isLoading, error } = useGetMe({
     query: { queryKey: getGetMeQueryKey(), retry: 0 },
   });
@@ -115,22 +119,17 @@ function GatedShell({
   }
 
   if (error || !me) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-6">
-        <p className="text-muted-foreground">
-          Não foi possível carregar seus dados. Recarregue a página.
-        </p>
-      </div>
-    );
+    // Sem sessão válida — volta pro Home, que faz o bounce pro Helpdesk.
+    return <RedirectTo to="/" setLocation={setLocation} />;
   }
 
   if (me.status !== "active") {
-    return <AccessPending status={me.status as "pending" | "blocked"} />;
+    return <AccessPending status={me.status as "pending" | "blocked"} me={me} />;
   }
 
   if (requireSuperAdmin && me.role !== "super_admin") {
     return (
-      <AppShell isSuperAdmin={false}>
+      <AppShell isSuperAdmin={false} me={me}>
         <div className="text-center py-16">
           <p className="text-muted-foreground">
             Você não tem permissão para acessar esta área.
@@ -141,7 +140,9 @@ function GatedShell({
   }
 
   return (
-    <AppShell isSuperAdmin={me.role === "super_admin"}>{children}</AppShell>
+    <AppShell isSuperAdmin={me.role === "super_admin"} me={me}>
+      {children}
+    </AppShell>
   );
 }
 
@@ -152,16 +153,7 @@ function AuthenticatedRoute({
   children: React.ReactNode;
   requireSuperAdmin?: boolean;
 }) {
-  return (
-    <>
-      <SignedIn>
-        <GatedShell requireSuperAdmin={requireSuperAdmin}>{children}</GatedShell>
-      </SignedIn>
-      <SignedOut>
-        <RedirectTo to="/" />
-      </SignedOut>
-    </>
-  );
+  return <GatedShell requireSuperAdmin={requireSuperAdmin}>{children}</GatedShell>;
 }
 
 function RedirectTo({
@@ -180,37 +172,9 @@ function RedirectTo({
 }
 
 function Router() {
-  const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
-
   return (
     <Switch>
       <Route path="/" component={HomeRoute} />
-
-      <Route path="/sign-in/*?">
-        <PublicOnly>
-          <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4">
-            <SignIn
-              routing="path"
-              path={`${basePath}/sign-in`}
-              signUpUrl={`${basePath}/sign-up`}
-              forceRedirectUrl={`${basePath}/dashboard`}
-            />
-          </div>
-        </PublicOnly>
-      </Route>
-
-      <Route path="/sign-up/*?">
-        <PublicOnly>
-          <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4">
-            <SignUp
-              routing="path"
-              path={`${basePath}/sign-up`}
-              signInUrl={`${basePath}/sign-in`}
-              forceRedirectUrl={`${basePath}/dashboard`}
-            />
-          </div>
-        </PublicOnly>
-      </Route>
 
       <Route path="/dashboard">
         <AuthenticatedRoute>
@@ -294,12 +258,6 @@ function Router() {
         )}
       </Route>
 
-      <Route path="/users">
-        <AuthenticatedRoute requireSuperAdmin>
-          <UsersList />
-        </AuthenticatedRoute>
-      </Route>
-
       <Route path="/phishing">
         <AuthenticatedRoute>
           <PhishingCampaigns />
@@ -364,6 +322,70 @@ function Router() {
         )}
       </Route>
 
+      <Route path="/posture">
+        <AuthenticatedRoute>
+          <PostureDashboard />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/libraries">
+        <AuthenticatedRoute>
+          <LibrariesManager />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/storage">
+        <AuthenticatedRoute>
+          <StorageOverview />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/governance">
+        <AuthenticatedRoute>
+          <GovernanceCatalog />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/entra-admins">
+        <AuthenticatedRoute>
+          <EntraAdminsPage />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/posture/conditional-access">
+        <AuthenticatedRoute>
+          <ConditionalAccessPage />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/posture/:area">
+        {(params) => (
+          <AuthenticatedRoute>
+            <PostureAreaDetail area={params.area as string} />
+          </AuthenticatedRoute>
+        )}
+      </Route>
+
+      <Route path="/alerts">
+        <AuthenticatedRoute>
+          <AlertsList />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/alerts/policies">
+        <AuthenticatedRoute>
+          <AlertPoliciesPage />
+        </AuthenticatedRoute>
+      </Route>
+
+      <Route path="/alerts/:alertId">
+        {(params) => (
+          <AuthenticatedRoute>
+            <AlertDetailPage alertId={params.alertId as string} />
+          </AuthenticatedRoute>
+        )}
+      </Route>
+
       <Route path="/awareness">
         <AuthenticatedRoute>
           <AwarenessModulesList />
@@ -397,80 +419,18 @@ function Router() {
   );
 }
 
-function isValidClerkPublishableKey(value: string | undefined) {
-  return Boolean(
-    value &&
-      !value.includes("...") &&
-      /^pk_(test|live)_[A-Za-z0-9_-]+/.test(value),
-  );
-}
-
-function ClerkConfigurationError() {
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
-      <div className="max-w-xl rounded-2xl border border-amber-400/30 bg-slate-900/90 p-8 shadow-2xl shadow-amber-950/30">
-        <p className="text-sm font-semibold uppercase tracking-[0.24em] text-amber-300">
-          Configuracao pendente
-        </p>
-        <h1 className="mt-4 text-3xl font-bold text-white">
-          Clerk nao configurado
-        </h1>
-        <p className="mt-4 text-slate-300">
-          Defina uma chave valida em VITE_CLERK_PUBLISHABLE_KEY e refaca o
-          build do WNR Audit. A chave atual esta vazia ou ainda e o placeholder
-          pk_live_...
-        </p>
-      </div>
-    </div>
-  );
-}
-
 function App() {
-  const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-  const proxyUrl = import.meta.env.VITE_CLERK_PROXY_URL;
   const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 
-  if (!isValidClerkPublishableKey(publishableKey)) {
-    return <ClerkConfigurationError />;
-  }
-
-  if (!isValidClerkPublishableKey(publishableKey)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p className="text-destructive font-medium">
-          Erro: VITE_CLERK_PUBLISHABLE_KEY não definida.
-        </p>
-      </div>
-    );
-  }
-
   return (
-    <ClerkProvider
-      publishableKey={publishableKey}
-      proxyUrl={proxyUrl || undefined}
-      localization={ptBR}
-      signInFallbackRedirectUrl={`${basePath}/dashboard`}
-      signUpFallbackRedirectUrl={`${basePath}/dashboard`}
-      appearance={{
-        variables: {
-          colorPrimary: "hsl(174, 72%, 42%)",
-          colorDanger: "hsl(0, 78%, 60%)",
-          colorSuccess: "hsl(142, 70%, 45%)",
-          colorWarning: "hsl(38, 92%, 56%)",
-          fontFamily: "'Inter', sans-serif",
-          borderRadius: "0.625rem",
-        },
-      }}
-    >
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <WouterRouter base={basePath}>
-            <Router />
-          </WouterRouter>
-          <Toaster />
-        </TooltipProvider>
-      </QueryClientProvider>
-    </ClerkProvider>
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <WouterRouter base={basePath}>
+          <Router />
+        </WouterRouter>
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>
   );
 }
 

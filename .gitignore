@@ -36,3 +36,8 @@ pnpm-debug.log*
 .local/
 .replit
 replit.md
+
+# Dependências na raiz (ambiente local) e temporários
+/node_modules/
+source/**/*.tmp.json
+tsc-check.tmp.json

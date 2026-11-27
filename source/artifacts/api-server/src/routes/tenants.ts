@@ -90,6 +90,17 @@ router.get("/tenants", requireAuth, async (req, res): Promise<void> => {
   res.json(schemas.ListTenantsResponse.parse(tenants));
 });
 
+// O campo aceita o ID do tenant (GUID) ou um domínio do cliente. A Microsoft não aceita e-mail no
+// endereço de login (AADSTS900023): "admin@empresa.onmicrosoft.com" vira "empresa.onmicrosoft.com".
+// Depois da autorização, o retorno da Microsoft grava o ID real do tenant.
+export function normalizarTenantMicrosoft(valor: string): string | null {
+  let v = valor.trim().toLowerCase();
+  if (v.includes("@")) v = v.slice(v.lastIndexOf("@") + 1);
+  const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const dominio = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+  return guid.test(v) || dominio.test(v) ? v : null;
+}
+
 router.post("/tenants", requireAuth, async (req, res): Promise<void> => {
   const parsed = schemas.CreateTenantBody.safeParse(req.body);
   if (!parsed.success) {
@@ -98,7 +109,11 @@ router.post("/tenants", requireAuth, async (req, res): Promise<void> => {
   }
 
   const customer = req.customer!;
-  const normalizedMsTenantId = parsed.data.microsoftTenantId.trim().toLowerCase();
+  const normalizedMsTenantId = normalizarTenantMicrosoft(parsed.data.microsoftTenantId);
+  if (!normalizedMsTenantId) {
+    res.status(400).json({ error: "Informe o ID do tenant (GUID) ou um domínio do cliente, por exemplo empresa.onmicrosoft.com." });
+    return;
+  }
   const normalizedDomain = parsed.data.primaryDomain
     ? parsed.data.primaryDomain.trim().toLowerCase()
     : null;

@@ -7,3 +7,6 @@ export * from "./externalAssets";
 export * from "./tenantInquiries";
 export * from "./phishing";
 export * from "./awareness";
+export * from "./alerts";
+export * from "./posture";
+export * from "./governance";

@@ -1,15 +1,11 @@
 import express, { type Express } from "express";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import pinoHttp from "pino-http";
-import { clerkMiddleware } from "@clerk/express";
 import router from "./routes";
 import { logger } from "./lib/logger";
-import {
-  CLERK_PROXY_PATH,
-  clerkProxyMiddleware,
-} from "./middlewares/clerkProxyMiddleware";
 
 const app: Express = express();
 
@@ -67,8 +63,6 @@ const strictLimiter = rateLimit({
 });
 app.use("/api/phishing/track", strictLimiter);
 
-app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
-
 const allowedOrigin =
   process.env.NODE_ENV === "production"
     ? process.env.FRONTEND_BASE_URL?.replace(/\/$/, "") || false
@@ -76,25 +70,16 @@ const allowedOrigin =
 app.use(cors({ credentials: true, origin: allowedOrigin }));
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+app.use(cookieParser());
 
 app.get("/api/healthz", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-// Public routes must bypass Clerk to avoid __clerk_handshake redirect loops
-// clerkMiddleware() must be instantiated ONCE, not per-request
-const PUBLIC_PHISHING_RE = /^\/api\/phishing\/(track|training|capture-info)\//;
-const PUBLIC_PROBE_RE = /^\/api\/probe\/(checkin|results\/)/;
-const clerkMw = clerkMiddleware();
-app.use((req, res, next) => {
-  if (PUBLIC_PHISHING_RE.test(req.path) || PUBLIC_PROBE_RE.test(req.path)) return next();
-  return clerkMw(req, res, next);
-});
-
 app.use("/api", router);
 
 app.use((_req, res) => {
-  res.redirect(301, "https://wnrtecnologia.com.br/wnraudit/app/");
+  res.redirect(301, "/");
 });
 
 export default app;

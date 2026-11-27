@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,9 @@ type Campaign = {
 
 type Tenant = { id: string; displayName: string; primaryDomain: string | null; status: string };
 type SmtpConfig = { id: string; displayName: string; email: string; status: string };
+type Template = { id: string; name: string; subject: string; category: string };
+// nome exibido sugerido por tema (o endereço sai do servidor quando o envio é direto)
+const NOME_POR_TEMA: Record<string, string> = { m365: "Microsoft 365", hr: "Recursos Humanos", financial: "Central Financeira", it: "Suporte TI" };
 
 const STATUS_CONFIG = {
   draft: { label: "Rascunho", variant: "secondary" as const },
@@ -44,6 +47,7 @@ const STATUS_CONFIG = {
 
 export default function PhishingCampaigns() {
   const { toast } = useToast();
+  const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const [isNewOpen, setIsNewOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Campaign | null>(null);
@@ -54,6 +58,19 @@ export default function PhishingCampaigns() {
     senderEmail: "",
     authorizationNote: "",
     tenantId: "",
+    templateId: "",
+  });
+
+  // Envio direto pelo servidor (sem SMTP): o remetente sai do tema escolhido
+  const { data: config } = useQuery<{ modoDireto: boolean; dominio: string | null }>({
+    queryKey: ["phishing-config"],
+    queryFn: () => apiFetch("/phishing/config"),
+  });
+  const modoDireto = config?.modoDireto ?? false;
+  const { data: templates = [] } = useQuery<Template[]>({
+    queryKey: ["phishing-templates"],
+    queryFn: () => apiFetch("/phishing/templates"),
+    enabled: isNewOpen,
   });
 
   const { data: campaigns = [], isLoading } = useQuery<Campaign[]>({
@@ -75,15 +92,21 @@ export default function PhishingCampaigns() {
 
   const createCampaign = useMutation({
     mutationFn: (data: typeof form) =>
-      apiFetch("/phishing/campaigns", {
+      apiFetch<{ id: string; targetCount?: number }>("/phishing/campaigns", {
         method: "POST",
-        body: JSON.stringify({ ...data, tenantId: data.tenantId || null }),
+        body: JSON.stringify({
+          ...data,
+          tenantId: data.tenantId || null,
+          templateId: data.templateId || undefined,
+          senderEmail: modoDireto ? undefined : data.senderEmail,
+        }),
       }),
-    onSuccess: () => {
+    onSuccess: (c) => {
       queryClient.invalidateQueries({ queryKey: ["phishing-campaigns"] });
       setIsNewOpen(false);
-      setForm({ name: "", description: "", senderName: "Suporte TI", senderEmail: "", authorizationNote: "", tenantId: "" });
-      toast({ title: "Campanha criada", description: "A campanha foi criada em modo rascunho." });
+      setForm({ name: "", description: "", senderName: "Suporte TI", senderEmail: "", authorizationNote: "", tenantId: "", templateId: "" });
+      toast({ title: "Campanha criada", description: `Rascunho com ${c.targetCount ?? 0} funcionário(s). Abra a campanha para preparar a entrega e disparar.` });
+      navigate(`/phishing/campaigns/${c.id}`);
     },
     onError: (e: Error) => toast({ variant: "destructive", title: "Erro", description: e.message }),
   });
@@ -106,12 +129,14 @@ export default function PhishingCampaigns() {
           <p className="text-muted-foreground text-sm mt-1">Crie campanhas para testar e treinar funcionários contra ataques de phishing.</p>
         </div>
         <div className="flex gap-2">
-          <Link href="/phishing/smtp">
-            <Button variant="outline" className="gap-2">
-              <Settings2 className="h-4 w-4" />
-              SMTP
-            </Button>
-          </Link>
+          {!modoDireto && (
+            <Link href="/phishing/smtp">
+              <Button variant="outline" className="gap-2">
+                <Settings2 className="h-4 w-4" />
+                SMTP
+              </Button>
+            </Link>
+          )}
           <Link href="/phishing/employees">
             <Button variant="outline" className="gap-2">
               <Users className="h-4 w-4" />
@@ -151,7 +176,35 @@ export default function PhishingCampaigns() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <p className="text-xs text-muted-foreground">Associar a um cliente filtra os funcionários disponíveis para essa campanha.</p>
+                  <p className="text-xs text-muted-foreground">Todos os funcionários ativos do cliente entram na campanha (importados do Microsoft 365 se ainda não estiverem aqui).</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Tema do e-mail *</Label>
+                  <Select
+                    value={form.templateId}
+                    onValueChange={(v) => {
+                      const t = templates.find((x) => x.id === v);
+                      const cliente = connectedTenants.find((x) => x.id === form.tenantId)?.displayName;
+                      setForm((f) => ({
+                        ...f,
+                        templateId: v,
+                        senderName: modoDireto ? (NOME_POR_TEMA[t?.category ?? ""] ?? "Suporte TI") : f.senderName,
+                        name: f.name || `${t?.name ?? "Phishing"}${cliente ? ` — ${cliente}` : ""}`,
+                      }));
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Selecione o tema..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {templates.map((t) => (
+                        <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {form.templateId && (
+                    <p className="text-xs text-muted-foreground">Assunto: <em>{templates.find((t) => t.id === form.templateId)?.subject}</em></p>
+                  )}
                 </div>
                 <div className="space-y-2">
                   <Label>Nome da campanha *</Label>
@@ -161,7 +214,7 @@ export default function PhishingCampaigns() {
                   <Label>Descrição</Label>
                   <Input value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} placeholder="Objetivo da campanha" />
                 </div>
-                <div className="space-y-2">
+                {!modoDireto && <div className="space-y-2">
                   <Label>E-mail remetente (SMTP) *</Label>
                   {verifiedSmtp.length === 0 ? (
                     <div className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground">
@@ -191,7 +244,7 @@ export default function PhishingCampaigns() {
                       </SelectContent>
                     </Select>
                   )}
-                </div>
+                </div>}
                 <div className="space-y-2">
                   <Label>Nome do remetente *</Label>
                   <Input
@@ -199,7 +252,9 @@ export default function PhishingCampaigns() {
                     onChange={(e) => setForm((f) => ({ ...f, senderName: e.target.value }))}
                     placeholder="Ex: Suporte TI, Microsoft Security..."
                   />
-                  <p className="text-xs text-muted-foreground">Nome exibido no campo "De:" do e-mail recebido pelo alvo.</p>
+                  <p className="text-xs text-muted-foreground">
+                    Nome exibido no campo "De:".{modoDireto && config?.dominio ? ` O endereço sai do servidor da Winner (@${config.dominio}).` : ""}
+                  </p>
                 </div>
                 <div className="space-y-2">
                   <Label>Nota de autorização * (mín. 10 caracteres)</Label>
@@ -216,7 +271,7 @@ export default function PhishingCampaigns() {
                 <Button variant="outline" onClick={() => setIsNewOpen(false)}>Cancelar</Button>
                 <Button
                   onClick={() => createCampaign.mutate(form)}
-                  disabled={createCampaign.isPending || !form.name || !form.senderEmail || !form.senderName || form.authorizationNote.length < 10}
+                  disabled={createCampaign.isPending || !form.name || !form.templateId || (!modoDireto && !form.senderEmail) || !form.senderName || form.authorizationNote.length < 10 || (modoDireto && !form.tenantId)}
                 >
                   {createCampaign.isPending ? "Criando..." : "Criar Campanha"}
                 </Button>

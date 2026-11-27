@@ -1,6 +1,14 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureSchema } from "./lib/ensureSchema";
+import { seedAlertPolicies } from "./lib/alerts/alertSeed";
+import { runSignInCollector } from "./lib/alerts/signInCollector";
+import { runDirectoryAuditCollector } from "./lib/alerts/directoryAuditCollector";
+import { runMailRuleCollector } from "./lib/alerts/mailRuleCollector";
+import { runPostureEvaluation } from "./lib/posture/postureEvaluator";
+import { runRevealNamesSync } from "./lib/revealNamesSync";
+import { registerJob, startScheduler } from "./lib/scheduler";
+import "./lib/governance/registerEvaluators";
 
 // Validações de ambiente obrigatórias — falham ruidosamente no boot,
 // antes de aceitar qualquer requisição.
@@ -15,9 +23,6 @@ if (SESSION_SECRET.length < 32) {
     `SESSION_SECRET muito curto (${SESSION_SECRET.length} chars). Mínimo: 32 caracteres.`
   );
 }
-
-// SUPER_ADMIN_EMAILS é validado pelo próprio loadSuperAdminEmails() em requireAuth.ts
-// ao ser importado pelo app — qualquer falha chega aqui antes do listen().
 
 const rawPort = process.env["PORT"];
 
@@ -48,12 +53,53 @@ function start() {
     // Se o banco estiver indisponível no momento do deploy, o servidor ainda
     // sobe (autoscale considera saudável) e as rotas que dependem do banco
     // retornarão 5xx até o banco voltar.
-    ensureSchema().catch((schemaErr) => {
-      logger.error(
-        { err: schemaErr },
-        "ensureSchema falhou no boot — servidor segue rodando, rotas que usam o banco podem falhar até o banco voltar",
-      );
-    });
+    ensureSchema()
+      .then(() => seedAlertPolicies())
+      .then(() => {
+        registerJob({
+          name: "signInCollector",
+          cronExpr: "*/5 * * * *",
+          lockTtlMs: 4 * 60 * 1000,
+          run: runSignInCollector,
+        });
+        registerJob({
+          name: "directoryAuditCollector",
+          cronExpr: "*/5 * * * *",
+          lockTtlMs: 4 * 60 * 1000,
+          run: runDirectoryAuditCollector,
+        });
+        registerJob({
+          name: "mailRuleCollector",
+          cronExpr: "*/15 * * * *",
+          lockTtlMs: 10 * 60 * 1000,
+          run: runMailRuleCollector,
+        });
+        registerJob({
+          name: "postureEvaluation",
+          cronExpr: "0 6 * * *",
+          lockTtlMs: 20 * 60 * 1000,
+          run: runPostureEvaluation,
+        });
+        registerJob({
+          name: "revealNamesSync",
+          cronExpr: "0 */6 * * *",
+          lockTtlMs: 10 * 60 * 1000,
+          run: runRevealNamesSync,
+        });
+        startScheduler();
+        // Primeira avaliação de postura logo no boot, pra não esperar até
+        // 06h pra ter dado real na tela (reavaliação diária continua normal).
+        runPostureEvaluation().catch((err) => logger.error({ err }, "Falha na avaliação inicial de postura"));
+        // Idem pra correção de nomes ocultos — corrige tenants já conectados
+        // sem esperar o próximo ciclo de 6h.
+        runRevealNamesSync().catch((err) => logger.error({ err }, "Falha na sincronização inicial de nomes ocultos"));
+      })
+      .catch((schemaErr) => {
+        logger.error(
+          { err: schemaErr },
+          "ensureSchema falhou no boot — servidor segue rodando, rotas que usam o banco podem falhar até o banco voltar",
+        );
+      });
   });
 }
 

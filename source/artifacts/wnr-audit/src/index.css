@@ -1,6 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap');
 
-@layer theme, base, clerk, components, utilities;
+@layer theme, base, components, utilities;
 
 @import "tailwindcss";
 @import "tw-animate-css";
@@ -74,83 +74,97 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* LIGHT MODE - Calm Authority (Deep Teal / Slate) */
+/* ═══ Identidade visual Winner — mesma paleta do Helpdesk (winner-ui-kit) ═══
+   Tema claro, padrão do Helpdesk. Os tokens shadcn abaixo recebem as cores
+   do kit; as variáveis --w-* são as mesmas do globals.css do Helpdesk. */
 :root {
-  --button-outline: rgba(0,0,0, .10);
-  --badge-outline: rgba(0,0,0, .05);
+  --button-outline: rgba(16,16,16, .10);
+  --badge-outline: rgba(16,16,16, .06);
   --opaque-button-border-intensity: -8;
-  --elevate-1: rgba(0,0,0, .03);
-  --elevate-2: rgba(0,0,0, .08);
+  --elevate-1: rgba(16,16,16, .03);
+  --elevate-2: rgba(16,16,16, .07);
 
-  /* Slate 50 */
-  --background: 210 40% 98%;
-  /* Slate 900 */
-  --foreground: 222.2 84% 4.9%;
+  /* Marca */
+  --w-black: #101010;
+  --w-orange: #E2622A;
+  --w-orange-strong: #D54F20;
+  --w-orange-soft: #EA8C3C;
+  --w-orange-deep: #C4461B;
+  --w-accent-text: #C4461B;
+  --w-orange-tint: #FFF1E8;
+  --w-orange-line: #F2C9B1;
+  --w-soft: #F3F3F4;
+  --w-grad-button: linear-gradient(135deg, #C4461B, #D9572A);
+  --w-grad-bar: linear-gradient(180deg, #EA8C3C, #D54F20);
+  --w-grad-avatar: linear-gradient(135deg, #D54F20, #EA8C3C);
+  --w-shadow-card: 0 16px 36px rgba(16,16,16,.08);
+  --w-ease-out: cubic-bezier(.2, .7, .2, 1);
 
-  /* Slate 200 */
-  --border: 214.3 31.8% 91.4%;
+  /* #F7F7F8 fundo / #101010 texto */
+  --background: 240 11% 97%;
+  --foreground: 0 0% 6%;
 
-  /* White */
+  /* #EAEAEA */
+  --border: 0 0% 92%;
+
   --card: 0 0% 100%;
-  --card-foreground: 222.2 84% 4.9%;
-  --card-border: 214.3 31.8% 91.4%;
+  --card-foreground: 0 0% 6%;
+  --card-border: 0 0% 92%;
 
-  /* Slate 900 */
-  --sidebar: 222.2 84% 4.9%;
-  --sidebar-foreground: 210 40% 98%;
-  --sidebar-border: 217.2 32.6% 17.5%;
-  --sidebar-primary: 175 84% 32%;
+  /* Menu lateral branco, item ativo com fundo laranja claro */
+  --sidebar: 0 0% 100%;
+  --sidebar-foreground: 0 0% 6%;
+  --sidebar-border: 0 0% 92%;
+  --sidebar-primary: 18 76% 53%;
   --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 217.2 32.6% 17.5%;
-  --sidebar-accent-foreground: 210 40% 98%;
-  --sidebar-ring: 212.7 26.8% 83.9%;
+  --sidebar-accent: 23 100% 95%;
+  --sidebar-accent-foreground: 0 0% 6%;
+  --sidebar-ring: 18 76% 53%;
 
   --popover: 0 0% 100%;
-  --popover-foreground: 222.2 84% 4.9%;
-  --popover-border: 214.3 31.8% 91.4%;
+  --popover-foreground: 0 0% 6%;
+  --popover-border: 0 0% 92%;
 
-  /* Deep Teal (Teal 700) */
-  --primary: 175 84% 32%;
-  --primary-foreground: 210 40% 98%;
+  /* Laranja Winner #E2622A */
+  --primary: 18 76% 53%;
+  --primary-foreground: 0 0% 100%;
 
-  /* Slate 100 */
-  --secondary: 210 40% 96.1%;
-  --secondary-foreground: 222.2 47.4% 11.2%;
+  /* #F3F3F4 */
+  --secondary: 240 5% 95%;
+  --secondary-foreground: 0 0% 6%;
 
-  /* Slate 100 */
-  --muted: 210 40% 96.1%;
-  --muted-foreground: 215.4 16.3% 46.9%;
+  /* #F3F3F4 / #6E6E73 */
+  --muted: 240 5% 95%;
+  --muted-foreground: 240 2% 44%;
 
-  /* Slate 100 */
-  --accent: 210 40% 96.1%;
-  --accent-foreground: 222.2 47.4% 11.2%;
+  /* #FFF1E8 / #C4461B */
+  --accent: 23 100% 95%;
+  --accent-foreground: 15 76% 44%;
 
-  /* Red 600 */
   --destructive: 0 72.2% 50.6%;
-  --destructive-foreground: 210 40% 98%;
+  --destructive-foreground: 0 0% 100%;
 
-  /* Orange 500 */
-  --warning: 24.6 95% 53.1%;
-  --warning-foreground: 210 40% 98%;
+  /* Âmbar: distinto do laranja da marca */
+  --warning: 38 92% 50%;
+  --warning-foreground: 0 0% 100%;
 
-  /* Blue 500 */
   --info: 221.2 83.2% 53.3%;
-  --info-foreground: 210 40% 98%;
+  --info-foreground: 0 0% 100%;
 
-  /* Green 600 */
   --success: 142.1 70.6% 45.3%;
-  --success-foreground: 210 40% 98%;
+  --success-foreground: 0 0% 100%;
 
-  --input: 214.3 31.8% 91.4%;
-  --ring: 175 84% 32%;
+  /* #E2E2E4 */
+  --input: 240 4% 89%;
+  --ring: 18 76% 53%;
 
-  --app-font-sans: 'Inter', sans-serif;
+  --app-font-sans: 'IBM Plex Sans', system-ui, sans-serif;
   --app-font-serif: Georgia, serif;
-  --app-font-mono: 'JetBrains Mono', monospace;
-  --app-font-display: 'Space Grotesk', sans-serif;
-  
-  --radius: 0.5rem;
-  
+  --app-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --app-font-display: 'Manrope', system-ui, sans-serif;
+
+  --radius: 0.75rem;
+
   --primary-border: hsl(var(--primary));
   --secondary-border: hsl(var(--secondary));
   --muted-border: hsl(var(--muted));
@@ -168,6 +182,34 @@
   }
   
   h1, h2, h3, h4, h5, h6 {
-    @apply font-display tracking-tight;
+    @apply font-display;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
   }
+}
+
+/* Componentes do kit Winner (mesmos nomes do Helpdesk) */
+@layer components {
+  .w-btn-primary { background: var(--w-grad-button); color: #FFFFFF; border: 0; font-weight: 700; transition: transform .2s ease, box-shadow .2s ease, opacity .2s ease; }
+  .w-btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 12px 26px rgba(196, 70, 27, .30); }
+
+  .w-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: hsl(var(--muted-foreground)); }
+  .w-num { font-family: var(--app-font-mono); font-weight: 500; color: var(--w-accent-text); }
+
+  .w-nav-item { position: relative; color: #5C5C5C; transition: background-color .15s ease, color .15s ease; }
+  .w-nav-item:hover { background: rgba(16,16,16,.04); color: var(--w-black); }
+  .w-nav-item[data-active="true"] { background: var(--w-orange-tint); color: var(--w-black); font-weight: 600; }
+  .w-nav-item[data-active="true"] svg { color: var(--w-orange); }
+  .w-nav-item[data-active="true"]::before { content: ""; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 3px; border-radius: 0 3px 3px 0; background: var(--w-orange); }
+
+  .w-avatar { background: var(--w-grad-avatar); color: #FFFFFF; font-weight: 700; }
+
+  .w-up { animation: w-up .6s var(--w-ease-out) both; }
+}
+
+@keyframes w-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .w-up { animation: none; }
+  .w-btn-primary:hover:not(:disabled) { transform: none; }
 }

@@ -107,6 +107,63 @@ export function verifySignedState(state: string): { tenantId: string; customerId
   return { tenantId: parsed.tenantId, customerId: parsed.customerId };
 }
 
+// Consentimento do app de escrita (WNR Audit – Management) é um fluxo à parte
+// do "conectar tenant": não precisa atualizar microsoftTenantsTable, só
+// confirmar visualmente que o admin aceitou. Usa o MESMO redirect_uri (já
+// registrado no app), diferenciado só pelo conteúdo do state.
+const MANAGEMENT_CONSENT_MARKER = "mgmt-consent";
+
+export interface ManagementConsentChain {
+  tenantId: string;
+  customerId: string;
+  // Reconsentimento disparado pela tela Políticas de Alerta: volta pra ela (e não
+  // pra tela do tenant) e NÃO reaplica o baseline de Acesso Condicional — num
+  // cliente já conectado isso recriaria políticas removidas de propósito.
+  returnTo?: "policies";
+}
+
+export function signManagementConsentState(label: string, chain?: ManagementConsentChain): string {
+  const payload = JSON.stringify({ kind: MANAGEMENT_CONSENT_MARKER, label, chain, ts: Date.now() });
+  const b64 = Buffer.from(payload).toString("base64url");
+  const hmac = crypto.createHmac("sha256", getHmacKey()).update(b64).digest("hex");
+  return `${b64}.${hmac}`;
+}
+
+export function verifyManagementConsentState(state: string): { label: string; chain?: ManagementConsentChain } | null {
+  try {
+    const dotIndex = state.lastIndexOf(".");
+    if (dotIndex === -1) return null;
+    const b64 = state.slice(0, dotIndex);
+    const sig = state.slice(dotIndex + 1);
+    const expected = crypto.createHmac("sha256", getHmacKey()).update(b64).digest("hex");
+    if (sig.length !== expected.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"))) return null;
+    const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as {
+      kind?: string;
+      label?: string;
+      chain?: ManagementConsentChain;
+      ts?: number;
+    };
+    if (parsed.kind !== MANAGEMENT_CONSENT_MARKER || !parsed.label) return null;
+    return { label: parsed.label, chain: parsed.chain };
+  } catch {
+    return null;
+  }
+}
+
+export function buildManagementAdminConsentUrl(opts: { microsoftTenantId: string; label: string; chain?: ManagementConsentChain }): string {
+  const clientId = process.env.WNR_MANAGEMENT_CLIENT_ID;
+  if (!clientId) throw new Error("WNR_MANAGEMENT_CLIENT_ID não configurado");
+  const redirectUri = getOAuthRedirectUri();
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: "https://graph.microsoft.com/.default",
+    state: signManagementConsentState(opts.label, opts.chain),
+  });
+  return `${MS_AUTH_BASE}/${encodeURIComponent(opts.microsoftTenantId.trim())}/v2.0/adminconsent?${params.toString()}`;
+}
+
 export function buildAdminConsentUrl(opts: {
   microsoftTenantId: string;
   state: string;
@@ -197,5 +254,128 @@ export async function verifyClientCredentialsAccess(microsoftTenantId: string): 
     displayName: org.displayName ?? null,
     verifiedDomains,
     defaultDomain,
+  };
+}
+
+// Algumas APIs do SharePoint (jobs de limpeza de histórico de versões) rejeitam
+// autenticação app-only ("Cannot call this API with an app-only principal") —
+// só aceitam um usuário real logado (delegated). Esse fluxo pede login
+// interativo de um admin, pontual, só pra essa ação específica; o token NUNCA
+// é persistido — fica em memória por poucos minutos (ver delegatedTokenStore.ts).
+const DELEGATED_CLEANUP_MARKER = "version-cleanup-auth";
+
+export interface DelegatedCleanupChain {
+  tenantId: string;
+  customerId: string;
+  siteUrl: string;
+}
+
+function signDelegatedCleanupState(chain: DelegatedCleanupChain): string {
+  const payload = JSON.stringify({ kind: DELEGATED_CLEANUP_MARKER, chain, ts: Date.now() });
+  const b64 = Buffer.from(payload).toString("base64url");
+  const hmac = crypto.createHmac("sha256", getHmacKey()).update(b64).digest("hex");
+  return `${b64}.${hmac}`;
+}
+
+export function verifyDelegatedCleanupState(state: string): DelegatedCleanupChain | null {
+  try {
+    const dotIndex = state.lastIndexOf(".");
+    if (dotIndex === -1) return null;
+    const b64 = state.slice(0, dotIndex);
+    const sig = state.slice(dotIndex + 1);
+    const expected = crypto.createHmac("sha256", getHmacKey()).update(b64).digest("hex");
+    if (sig.length !== expected.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"))) return null;
+    const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")) as {
+      kind?: string;
+      chain?: DelegatedCleanupChain;
+      ts?: number;
+    };
+    if (parsed.kind !== DELEGATED_CLEANUP_MARKER || !parsed.chain) return null;
+    if (Date.now() - (parsed.ts ?? 0) > 15 * 60 * 1000) return null;
+    return parsed.chain;
+  } catch {
+    return null;
+  }
+}
+
+export function buildDelegatedCleanupAuthUrl(opts: { microsoftTenantId: string; sharepointHostname: string; chain: DelegatedCleanupChain }): string {
+  const clientId = getWnrAuditOAuthClientId();
+  const redirectUri = getOAuthRedirectUri();
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    response_mode: "query",
+    scope: `https://${opts.sharepointHostname}/AllSites.FullControl offline_access`,
+    state: signDelegatedCleanupState(opts.chain),
+  });
+  return `${MS_AUTH_BASE}/${encodeURIComponent(opts.microsoftTenantId)}/oauth2/v2.0/authorize?${params.toString()}`;
+}
+
+export interface DelegatedTokenResult {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresInSeconds: number;
+}
+
+export async function exchangeDelegatedCleanupCode(
+  microsoftTenantId: string,
+  code: string,
+  sharepointHostname: string,
+): Promise<DelegatedTokenResult> {
+  const { clientId, clientSecret } = getWnrAuditOAuthCredentials();
+  const res = await fetch(`${MS_AUTH_BASE}/${encodeURIComponent(microsoftTenantId)}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: getOAuthRedirectUri(),
+      scope: `https://${sharepointHostname}/AllSites.FullControl offline_access`,
+    }),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error((data.error_description as string) ?? `Falha ao trocar código por token: HTTP ${res.status}`);
+  }
+  return {
+    accessToken: data.access_token as string,
+    refreshToken: (data.refresh_token as string) ?? null,
+    expiresInSeconds: Number(data.expires_in ?? 3600),
+  };
+}
+
+// O job de limpeza do SharePoint pode levar horas — bem mais que a validade
+// de um access_token (~1h). Em vez de exigir login de novo só pra CONSULTAR
+// o progresso, usamos o refresh_token (pedido via offline_access) pra renovar
+// silenciosamente. O refresh_token também nunca é persistido em disco/DB.
+export async function refreshDelegatedCleanupToken(
+  microsoftTenantId: string,
+  refreshToken: string,
+  sharepointHostname: string,
+): Promise<DelegatedTokenResult> {
+  const { clientId, clientSecret } = getWnrAuditOAuthCredentials();
+  const res = await fetch(`${MS_AUTH_BASE}/${encodeURIComponent(microsoftTenantId)}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      scope: `https://${sharepointHostname}/AllSites.FullControl offline_access`,
+    }),
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error((data.error_description as string) ?? `Falha ao renovar token: HTTP ${res.status}`);
+  }
+  return {
+    accessToken: data.access_token as string,
+    refreshToken: (data.refresh_token as string) ?? refreshToken,
+    expiresInSeconds: Number(data.expires_in ?? 3600),
   };
 }

@@ -1,160 +1,221 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useLocation } from "wouter";
-import { useUser, useClerk } from "@clerk/react";
-import { LayoutDashboard, Shield, LogOut, Menu, Activity, Server, Globe, Users, SquareTerminal, Mail, GraduationCap, Cpu } from "lucide-react";
+import { LayoutDashboard, LogOut, Menu, X, Activity, Server, Globe, SquareTerminal, Mail, GraduationCap, Cpu, ShieldAlert, ListChecks, ShieldCheck, FolderOpen, HardDrive, Crown, ArrowLeft } from "lucide-react";
+import winnerLogo from "@/assets/winner-logo-escuro.png";
 import { cn } from "@/lib/utils";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+
+export interface CurrentUser {
+  email: string;
+  fullName?: string | null;
+}
 
 interface AppShellProps {
   children: React.ReactNode;
   isSuperAdmin?: boolean;
+  me?: CurrentUser;
 }
 
-export function AppShell({ children, isSuperAdmin = false }: AppShellProps) {
+// Não existe "logout" de verdade sem Clerk: quem controla a identidade é o
+// Helpdesk. Isso só limpa a sessão interna do Audit e volta pro Helpdesk.
+function handleSignOut() {
+  window.location.href = "/api/sso/logout";
+}
+
+// Menu agrupado em seções, como o menu lateral do Helpdesk
+const navSections = [
+  {
+    label: "Visão geral",
+    items: [
+      { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+      { name: "Security Center", href: "/security-center", icon: Activity },
+    ],
+  },
+  {
+    label: "Microsoft 365",
+    items: [
+      { name: "Tenants Microsoft", href: "/tenants", icon: Server },
+      { name: "Postura & Políticas", href: "/posture", icon: ShieldCheck },
+      { name: "Administradores Entra", href: "/entra-admins", icon: Crown },
+      { name: "Alertas", href: "/alerts", icon: ShieldAlert },
+      { name: "Políticas de Alerta", href: "/alerts/policies", icon: ListChecks },
+      { name: "Gerenciar Bibliotecas", href: "/libraries", icon: FolderOpen },
+      { name: "Armazenamento", href: "/storage", icon: HardDrive },
+      { name: "Admin Console", href: "/admin-console", icon: SquareTerminal },
+    ],
+  },
+  {
+    label: "Infraestrutura",
+    items: [
+      { name: "Security Probes", href: "/probes", icon: Cpu },
+      { name: "Superfície Externa", href: "/external", icon: Globe },
+    ],
+  },
+  {
+    label: "Pessoas",
+    items: [
+      { name: "Simulação Phishing", href: "/phishing", icon: Mail },
+      { name: "Conscientização", href: "/awareness", icon: GraduationCap },
+    ],
+  },
+  // "Usuários" removido do menu: quem acessa o Audit é decidido inteiramente
+  // pelo Helpdesk (ADMIN/SUPPORT via SSO), não por essa tela.
+];
+
+const allItems = navSections.flatMap((s) => s.items);
+
+// Item ativo: o href mais específico que casa com a rota ("/alerts/policies" vence "/alerts")
+function activeHref(location: string) {
+  return allItems
+    .filter((i) => location === i.href || location.startsWith(`${i.href}/`))
+    .sort((a, b) => b.href.length - a.href.length)[0]?.href;
+}
+
+function iniciais(nome: string) {
+  const partes = nome.replace(/@.*/, "").split(/[\s._-]+/).filter(Boolean);
+  return ((partes[0]?.[0] ?? "U") + (partes.length > 1 ? partes[partes.length - 1][0] : "")).toUpperCase();
+}
+
+export function AppShell({ children, isSuperAdmin = false, me }: AppShellProps) {
   const [location] = useLocation();
-  const { user } = useUser();
-  const { signOut } = useClerk();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const navItems = [
-    { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-    { name: "Security Center", href: "/security-center", icon: Activity },
-    { name: "Tenants Microsoft", href: "/tenants", icon: Server },
-    { name: "Security Probes", href: "/probes", icon: Cpu },
-    { name: "Admin Console", href: "/admin-console", icon: SquareTerminal },
-    { name: "Superfície Externa", href: "/external", icon: Globe },
-    { name: "Simulação Phishing", href: "/phishing", icon: Mail },
-    { name: "Conscientização", href: "/awareness", icon: GraduationCap },
-    ...(isSuperAdmin
-      ? [{ name: "Usuários", href: "/users", icon: Users }]
-      : []),
-  ];
+  const displayName = me?.fullName || me?.email || "Usuário";
+  const initials = iniciais(me?.fullName || me?.email || "U");
+  const ativo = activeHref(location);
+  const pagina = allItems.find((i) => i.href === ativo);
+  const secao = navSections.find((s) => s.items.some((i) => i.href === ativo));
 
-  const NavLinks = () => (
-    <>
-      {navItems.map((item) => {
-        const isActive = location === item.href || location.startsWith(`${item.href}/`);
-        return (
-          <Link key={item.name} href={item.href}>
-            <div
-              className={cn(
-                "flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer",
-                isActive
-                  ? "bg-primary/10 text-primary"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              )}
+  const nav = (
+    <nav className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 px-2 py-1.5">
+      {navSections.map((section, idx) => (
+        <div key={section.label} className="flex flex-col gap-0.5">
+          {idx > 0 && <div className="h-px bg-border mx-1 my-2" />}
+          <div className="w-eyebrow px-3 pt-3.5 pb-1.5">{section.label}</div>
+          {section.items.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              data-active={item.href === ativo}
+              aria-current={item.href === ativo ? "page" : undefined}
+              className="w-nav-item flex items-center gap-3 rounded-[10px] px-3 py-2 text-sm font-medium"
               onClick={() => setIsMobileMenuOpen(false)}
             >
-              <item.icon className="h-4 w-4" />
-              {item.name}
-            </div>
-          </Link>
-        );
-      })}
-    </>
+              <item.icon className="h-[18px] w-[18px] shrink-0" />
+              <span className="truncate">{item.name}</span>
+            </Link>
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
+
+  const rodape = (
+    <div className="border-t px-3.5 py-3">
+      <div className="flex items-center gap-3">
+        <span className="w-avatar h-[34px] w-[34px] shrink-0 rounded-full flex items-center justify-center text-[13px]" aria-hidden="true">
+          {initials}
+        </span>
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold truncate">{displayName}</p>
+          {me?.fullName && <p className="text-xs text-muted-foreground truncate">{me.email}</p>}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={handleSignOut}
+        className="w-nav-item mt-2 flex w-full items-center gap-2 rounded-[10px] px-3 py-1.5 text-[13px]"
+      >
+        <LogOut className="h-[18px] w-[18px] shrink-0" />
+        Voltar ao Helpdesk
+      </button>
+    </div>
+  );
+
+  const logo = (
+    <Link href="/dashboard" className="flex items-center gap-2.5" aria-label="WNR Audit — início">
+      <img src={winnerLogo} className="h-[30px] w-auto" alt="Winner Tecnologia" />
+      <span className="font-display text-[13px] font-extrabold tracking-tight text-muted-foreground border-l pl-2.5">Audit</span>
+    </Link>
   );
 
   return (
     <div className="min-h-screen bg-background flex flex-col md:flex-row">
-      {/* Mobile Header */}
-      <header className="md:hidden flex items-center justify-between px-4 py-3 border-b bg-card">
-        <Link href="/dashboard">
-          <div className="flex items-center gap-2 font-display font-bold text-lg cursor-pointer text-primary">
-            <Shield className="h-5 w-5" />
-            <span>WNR Audit</span>
-          </div>
-        </Link>
-        <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
-          <SheetTrigger asChild>
-            <Button variant="ghost" size="icon" className="md:hidden">
-              <Menu className="h-5 w-5" />
-            </Button>
-          </SheetTrigger>
-          <SheetContent side="left" className="w-[240px] sm:w-[280px] p-0 flex flex-col">
-            <div className="p-4 border-b">
-              <div className="flex items-center gap-2 font-display font-bold text-lg text-primary">
-                <Shield className="h-5 w-5" />
-                <span>WNR Audit</span>
-              </div>
-            </div>
-            <nav className="flex-1 px-2 py-4 space-y-1">
-              <NavLinks />
-            </nav>
-          </SheetContent>
-        </Sheet>
-      </header>
-
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-64 flex-col border-r bg-card h-screen sticky top-0">
-        <div className="p-6">
-          <Link href="/dashboard">
-            <div className="flex items-center gap-2 font-display font-bold text-xl cursor-pointer text-primary">
-              <Shield className="h-6 w-6" />
-              <span>WNR Audit</span>
-            </div>
-          </Link>
-        </div>
-        <nav className="flex-1 px-4 space-y-1 overflow-y-auto">
-          <NavLinks />
-        </nav>
-        <div className="p-4 border-t mt-auto">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="w-full justify-start gap-2 px-2">
-                <Avatar className="h-6 w-6">
-                  <AvatarImage src={user?.imageUrl} />
-                  <AvatarFallback>{user?.firstName?.charAt(0) || "U"}</AvatarFallback>
-                </Avatar>
-                <div className="flex flex-col items-start text-left truncate">
-                  <span className="text-sm font-medium truncate w-32">{user?.fullName || user?.primaryEmailAddress?.emailAddress}</span>
-                </div>
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel>Minha Conta</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => signOut()} className="text-destructive focus:text-destructive cursor-pointer">
-                <LogOut className="mr-2 h-4 w-4" />
-                <span>Sair</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+      {/* Menu lateral (desktop) */}
+      <aside className="hidden md:flex w-[248px] shrink-0 flex-col border-r bg-sidebar h-screen sticky top-0">
+        <div className="flex items-center min-h-16 px-3.5 border-b">{logo}</div>
+        {nav}
+        {rodape}
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Desktop Topbar for User Info */}
-        <header className="hidden md:flex h-14 items-center justify-end px-6 border-b bg-card sticky top-0 z-10">
-           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="rounded-full">
-                <Avatar className="h-8 w-8">
-                  <AvatarImage src={user?.imageUrl} />
-                  <AvatarFallback>{user?.firstName?.charAt(0) || "U"}</AvatarFallback>
-                </Avatar>
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel className="font-normal">
-                <div className="flex flex-col space-y-1">
-                  <p className="text-sm font-medium leading-none">{user?.fullName}</p>
-                  <p className="text-xs leading-none text-muted-foreground">{user?.primaryEmailAddress?.emailAddress}</p>
-                </div>
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => signOut()} className="text-destructive focus:text-destructive cursor-pointer">
-                <LogOut className="mr-2 h-4 w-4" />
-                <span>Sair</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+      {/* Menu lateral (celular) */}
+      {isMobileMenuOpen && <div className="md:hidden fixed inset-0 bg-black/60 z-50" onClick={() => setIsMobileMenuOpen(false)} />}
+      <aside
+        className={cn(
+          "md:hidden fixed top-0 left-0 z-50 h-full w-[248px] flex flex-col border-r bg-sidebar transition-transform duration-300",
+          isMobileMenuOpen ? "translate-x-0" : "-translate-x-full",
+        )}
+        aria-hidden={!isMobileMenuOpen}
+      >
+        <div className="flex items-center justify-between min-h-16 px-3.5 border-b">
+          {logo}
+          <button type="button" onClick={() => setIsMobileMenuOpen(false)} className="text-muted-foreground" aria-label="Fechar menu">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        {nav}
+        {rodape}
+      </aside>
+
+      <main className="flex-1 flex flex-col min-w-0">
+        {/* Barra superior: seção atual e conta */}
+        <header className="flex h-16 items-center justify-between gap-3 px-4 md:px-6 border-b bg-card sticky top-0 z-10">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(true)}
+              className="md:hidden p-2 -ml-2 rounded-[10px] border"
+              aria-label="Abrir menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="w-eyebrow truncate">WNR Audit{secao ? ` · ${secao.label}` : ""}</div>
+              <div className="font-display text-[15px] font-bold truncate">{pagina?.name ?? "Auditoria de segurança"}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href="/tickets"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-[13px] font-semibold hover:border-[var(--w-orange-line)] hover:text-[var(--w-accent-text)] transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Helpdesk
+            </a>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" className="w-avatar h-9 w-9 rounded-full flex items-center justify-center text-[13px]" aria-label="Minha conta">
+                  {initials}
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col gap-1">
+                    <p className="text-sm font-semibold leading-none">{displayName}</p>
+                    {me?.fullName && <p className="text-xs leading-none text-muted-foreground">{me.email}</p>}
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleSignOut} className="cursor-pointer">
+                  <LogOut className="mr-2 h-4 w-4" />
+                  <span>Voltar ao Helpdesk</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </header>
-        <div className="flex-1 overflow-auto p-4 md:p-6 lg:p-8">
-          <div className="max-w-7xl mx-auto">
+        <div className="flex-1 p-4 md:p-6 lg:p-8">
+          <div className="w-full w-up">
             {children}
           </div>
         </div>

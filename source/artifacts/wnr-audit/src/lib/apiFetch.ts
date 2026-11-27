@@ -7,8 +7,11 @@ export async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> 
     headers: { "Content-Type": "application/json", "Accept": "application/json", ...(opts?.headers ?? {}) },
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error ?? res.statusText);
+    const body = await res.json().catch(() => ({ error: res.statusText }));
+    const err = new Error(body.error ?? res.statusText) as Error & { status?: number; needsSetup?: boolean };
+    err.status = res.status;
+    if (typeof body.needsSetup === "boolean") err.needsSetup = body.needsSetup;
+    throw err;
   }
   if (res.status === 204) return undefined as T;
   return res.json();

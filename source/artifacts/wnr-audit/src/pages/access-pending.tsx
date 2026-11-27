@@ -1,12 +1,15 @@
-import { useClerk, useUser } from "@clerk/react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Shield, Clock, LogOut, Mail } from "lucide-react";
+import type { CurrentUser } from "@/components/layout/app-shell";
 
-export default function AccessPending({ status }: { status: "pending" | "blocked" }) {
-  const { signOut } = useClerk();
-  const { user } = useUser();
-
+export default function AccessPending({
+  status,
+  me,
+}: {
+  status: "pending" | "blocked";
+  me?: CurrentUser;
+}) {
   const isBlocked = status === "blocked";
 
   return (
@@ -36,10 +39,10 @@ export default function AccessPending({ status }: { status: "pending" | "blocked
             </p>
             <p className="font-medium flex items-center gap-2">
               <Mail className="h-4 w-4 text-muted-foreground" />
-              {user?.primaryEmailAddress?.emailAddress}
+              {me?.email}
             </p>
-            {user?.fullName && (
-              <p className="text-sm text-muted-foreground">{user.fullName}</p>
+            {me?.fullName && (
+              <p className="text-sm text-muted-foreground">{me.fullName}</p>
             )}
           </div>
 
@@ -52,10 +55,10 @@ export default function AccessPending({ status }: { status: "pending" | "blocked
           <Button
             variant="outline"
             className="w-full gap-2"
-            onClick={() => signOut()}
+            onClick={() => { window.location.href = "/api/sso/logout"; }}
           >
             <LogOut className="h-4 w-4" />
-            Sair
+            Voltar ao Helpdesk
           </Button>
         </CardContent>
       </Card>

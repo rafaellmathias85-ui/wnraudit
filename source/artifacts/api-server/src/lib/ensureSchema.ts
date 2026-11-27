@@ -257,6 +257,19 @@ export async function ensureSchema(): Promise<void> {
         ADD COLUMN IF NOT EXISTS "human_verified" boolean NOT NULL DEFAULT false;
     `);
 
+    // Phishing (13/11/2026): tema da campanha, erro de envio por alvo e o resultado da
+    // entrega lido no rastreio do Exchange do cliente (caixa de entrada, lixo eletrônico...).
+    await db.execute(sql`
+      ALTER TABLE IF EXISTS "phishing_campaigns"
+        ADD COLUMN IF NOT EXISTS "template_id" uuid;
+    `);
+    await db.execute(sql`
+      ALTER TABLE IF EXISTS "phishing_campaign_targets"
+        ADD COLUMN IF NOT EXISTS "send_error" text,
+        ADD COLUMN IF NOT EXISTS "delivery_status" text,
+        ADD COLUMN IF NOT EXISTS "delivery_checked_at" timestamp with time zone;
+    `);
+
     logger.info("Schema bootstrap: OK");
   } catch (err) {
     logger.error({ err }, "Schema bootstrap failed");

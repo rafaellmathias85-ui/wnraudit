@@ -270,8 +270,8 @@ export default function PhishingCapture({ token }: { token: string }) {
       .catch(() => setStyle("generic"));
   }, [token]);
 
-  // Fires once when user types in any form field — proves human interaction.
-  // Scanners visit the page but don't type, so this never fires for them.
+  // Registra o clique uma vez, quando há sinal de pessoa. Antes só contava quem digitava no
+  // formulário: quem clicava no link e fechava a página não aparecia (13/11/2026).
   const handleInteract = () => {
     if (interactFired.current) return;
     interactFired.current = true;
@@ -280,6 +280,21 @@ export default function PhishingCapture({ token }: { token: string }) {
       body: JSON.stringify({ humanVerified: true }),
     }).catch(() => {});
   };
+
+  // Só GESTO deliberado de pessoa conta como clique: clicar, tocar ou digitar. Nunca por tempo
+  // nem por mouse se movendo — o robô do Safe Links (Defender) abre a página para escanear e gerava
+  // falso clique (14/11/2026). Robô de varredura não clica num campo nem digita. Navegador
+  // automatizado (webdriver/headless) é descartado; o servidor ainda rebaixa IPs de robô.
+  useEffect(() => {
+    if (!style) return;
+    const automatizado = navigator.webdriver || /headless/i.test(navigator.userAgent) || !navigator.languages?.length;
+    if (automatizado) return;
+    const eventos = ["pointerdown", "touchstart", "keydown"] as const;
+    const sinal = () => handleInteract();
+    eventos.forEach((ev) => window.addEventListener(ev, sinal, { once: true }));
+    return () => eventos.forEach((ev) => window.removeEventListener(ev, sinal));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [style, token]);
 
   const handleSubmit = async () => {
     if (submitting) return;

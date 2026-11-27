@@ -103,7 +103,7 @@ async function markStaleProbesOffline(): Promise<void> {
     );
 }
 
-// ─── Public routes (Bearer probe token, no Clerk) ─────────────────────────────
+// ─── Public routes (Bearer probe token, sem sessão) ───────────────────────────
 
 // POST /probe/checkin — probe heartbeat + registration
 // Returns pending scan jobs for this probe
@@ -272,7 +272,7 @@ router.post("/probe/results/:jobId", async (req: Request, res: Response): Promis
   res.json({ ok: true });
 });
 
-// ─── Authenticated management routes (Clerk) ──────────────────────────────────
+// ─── Authenticated management routes (sessão SSO do Helpdesk) ────────────────
 
 // GET /probes — list all probes for customer
 router.get("/probes", requireAuth, async (req, res): Promise<void> => {

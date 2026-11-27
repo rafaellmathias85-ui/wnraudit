@@ -176,9 +176,10 @@ export default function PhishingTraining({ token }: { token: string }) {
 
   const recordCompletion = useMutation({
     mutationFn: ({ moduleId, score }: { moduleId: string; score?: number }) =>
-      apiFetch(`/awareness/modules/${moduleId}/complete`, {
+      // Rota pública: o token do link identifica o funcionário (sem login no Audit)
+      apiFetch(`/phishing/training/${token}/complete`, {
         method: "POST",
-        body: JSON.stringify({ employeeId: "anonymous", score }),
+        body: JSON.stringify({ moduleId, score }),
       }),
   });
 
@@ -340,6 +341,7 @@ export default function PhishingTraining({ token }: { token: string }) {
                     <div className="mt-6 pt-6 border-t">
                       <h3 className="font-semibold mb-4">Teste seus conhecimentos</h3>
                       <QuizSection
+                        key={activeModule.id}
                         questions={activeModule.quizQuestions}
                         onComplete={(score) => {
                           setCompletedModules((s) => new Set([...s, activeModule.id]));
