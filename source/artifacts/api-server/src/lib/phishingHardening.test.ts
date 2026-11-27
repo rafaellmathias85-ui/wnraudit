@@ -23,27 +23,8 @@ const ok = (nome: string, cond: boolean, d = "") => {
   ok("rota autenticada NÃO é pública", !ROTAS_RASTREIO_PUBLICO.test("/api/phishing/campaigns"));
   ok("config autenticada NÃO é pública", !ROTAS_RASTREIO_PUBLICO.test("/api/phishing/config"));
 
-  // 2) RBAC de disparo (A1): só ADMIN (super_admin)
-  console.log("\n2) RBAC — só ADMIN dispara");
-  const { requireAdminActor } = await import("../middlewares/requireAdminActor");
-  const rodar = (actorRole?: string, actorEmail?: string) => {
-    let chamouNext = false;
-    let status = 0;
-    let body: any = null;
-    const req: any = { actorRole, actorEmail };
-    const res: any = { status(c: number) { status = c; return this; }, json(b: any) { body = b; return this; } };
-    requireAdminActor(req, res, () => { chamouNext = true; });
-    return { chamouNext, status, body };
-  };
-  const admin = rodar("super_admin", "rafael@wticorp.com.br");
-  ok("ADMIN passa (next)", admin.chamouNext && admin.status === 0);
-  const support = rodar("user", "suporte@wticorp.com.br");
-  ok("SUPPORT é barrado com 403", !support.chamouNext && support.status === 403 && support.body?.forbiddenRole === true);
-  const antigo = rodar(undefined, undefined);
-  ok("sessão sem papel é barrada (fail-closed)", !antigo.chamouNext && antigo.status === 403);
-
-  // 3) Reporte não vira clique (M9): {{REPORT_LINK}} não pode virar o link de clique
-  console.log("\n3) injectTracking — reporte não conta como clique");
+  // 2) Reporte não vira clique (M9): {{REPORT_LINK}} não pode virar o link de clique
+  console.log("\n2) injectTracking — reporte não conta como clique");
   const { injectTracking } = await import("./phishingMailer");
   const base = "https://sim.exemplo.com";
   const clickUrl = `${base}/api/phishing/track/${UUID}/click`;

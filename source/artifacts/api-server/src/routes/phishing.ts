@@ -14,7 +14,6 @@ import {
   awarenessCompletionsTable,
 } from "@workspace/db";
 import { requireAuth } from "../middlewares/requireAuth";
-import { requireAdminActor } from "../middlewares/requireAdminActor";
 import { registrarDisparo } from "../lib/phishingAudit";
 import { enderecoRemetente, nomeRemetente, remetenteDireto, verifySmtpCredentials } from "../lib/phishingMailer";
 import { logger } from "../lib/logger";
@@ -794,7 +793,7 @@ router.get("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res)
 });
 
 // POST /phishing/tenants/:tenantId/delivery — configura a entrega avançada no tenant (≈30 s)
-router.post("/phishing/tenants/:tenantId/delivery", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
+router.post("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res): Promise<void> => {
   const tenantId = req.params.tenantId as string;
   if (!(await tenantDoCliente(req.customer!.id, tenantId))) { res.status(404).json({ error: "Tenant não encontrado" }); return; }
   try {
@@ -818,7 +817,7 @@ router.get("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (
 });
 
 // POST /phishing/campaigns/:id/delivery-test { employeeId } — envia 1 e-mail de teste para essa pessoa
-router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
+router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (req, res): Promise<void> => {
   const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
   if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
   const employeeId = String((req.body ?? {}).employeeId ?? "");
@@ -831,7 +830,7 @@ router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, requir
 });
 
 // POST /phishing/campaigns/:id/resend — campanha ativa: entrega só para quem ainda não recebeu
-router.post("/phishing/campaigns/:campaignId/resend", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
+router.post("/phishing/campaigns/:campaignId/resend", requireAuth, async (req, res): Promise<void> => {
   const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
   if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
   try {
@@ -953,7 +952,6 @@ router.post(
 router.post(
   "/phishing/campaigns/:campaignId/dispatch",
   requireAuth,
-  requireAdminActor,
   async (req, res): Promise<void> => {
     const customer = req.customer!;
 
