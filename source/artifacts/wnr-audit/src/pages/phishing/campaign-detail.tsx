@@ -128,6 +128,16 @@ export default function CampaignDetail({ campaignId }: { campaignId: string }) {
   const [filterTenantId, setFilterTenantId] = useState<string>("all");
   const [testeParaId, setTesteParaId] = useState<string>("");
 
+  // Papel de quem entrou: só ADMIN (super_admin) dispara/testa/prepara entrega.
+  // SUPPORT fica leitura. O servidor também barra (requireAdminActor); isto só
+  // esconde os botões de quem não pode, para não oferecer uma ação que dará 403.
+  const { data: eu } = useQuery<{ actorRole: string | null }>({
+    queryKey: ["me"],
+    queryFn: () => apiFetch("/me"),
+    staleTime: 10 * 60_000,
+  });
+  const podeDisparar = eu?.actorRole === "super_admin";
+
   const { data: campaign, isLoading } = useQuery<Campaign>({
     queryKey: ["phishing-campaign", campaignId],
     queryFn: () => apiFetch(`/phishing/campaigns/${campaignId}`),
@@ -411,6 +421,7 @@ export default function CampaignDetail({ campaignId }: { campaignId: string }) {
                 </DialogContent>
               </Dialog>
 
+              {podeDisparar && (
               <Dialog open={isDispatchOpen} onOpenChange={(open) => { setIsDispatchOpen(open); if (open) setDispatchTemplateId(""); }}>
                 <DialogTrigger asChild>
                   <Button className="gap-2" disabled={!prontoParaDisparar}>
@@ -454,9 +465,16 @@ export default function CampaignDetail({ campaignId }: { campaignId: string }) {
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
+              )}
+              {!podeDisparar && (
+                <Badge variant="outline" className="gap-1 self-center">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Somente leitura — disparo é do ADMIN
+                </Badge>
+              )}
             </>
           )}
-          {campaign.status === "active" && naoReceberam > 0 && !targets.some((t) => !t.sentAt && !t.sendError) && (
+          {podeDisparar && campaign.status === "active" && naoReceberam > 0 && !targets.some((t) => !t.sentAt && !t.sendError) && (
             <Button className="gap-2" onClick={() => reenviar.mutate()} disabled={reenviar.isPending}>
               <Send className="h-4 w-4" />
               {reenviar.isPending ? "Reenviando…" : `Reenviar para quem não recebeu (${naoReceberam})`}
@@ -514,7 +532,7 @@ export default function CampaignDetail({ campaignId }: { campaignId: string }) {
                   <>Sem isso, o Microsoft 365 joga a simulação no lixo eletrônico. {entrega?.erro ? `(${entrega.erro})` : ""}</>
                 )}
                 <div className="flex gap-2 mt-2">
-                  {!entrega?.configurada && !entrega?.needsSetup && (
+                  {podeDisparar && !entrega?.configurada && !entrega?.needsSetup && (
                     <Button size="sm" variant={gravacao ? "outline" : "default"} onClick={() => prepararEntrega.mutate()} disabled={prepararEntrega.isPending || verificandoEntrega}>
                       {prepararEntrega.isPending ? "Preparando (≈30 s)…" : gravacao ? "Liberar links (recomendado)" : "Preparar entrega"}
                     </Button>
@@ -549,7 +567,7 @@ export default function CampaignDetail({ campaignId }: { campaignId: string }) {
                     ? "Antes de disparar para todos, 1 e-mail igual ao da campanha é gravado na caixa de quem você escolher (ex.: quem autorizou o teste), para conferir como aparece. O resultado sai na hora."
                     : "Antes de disparar para todos, 1 e-mail igual ao da campanha vai para uma caixa do cliente (ex.: quem autorizou o teste). O disparo só é liberado quando o rastreio confirmar a caixa de entrada."}{teste?.erro ? ` Erro: ${teste.erro}` : ""}</>
                 )}
-                {!teste?.aprovado && (
+                {!teste?.aprovado && podeDisparar && (
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <Select value={testeParaId} onValueChange={setTesteParaId}>
                       <SelectTrigger className="h-8 w-72 text-xs">

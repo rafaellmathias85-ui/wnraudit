@@ -270,6 +270,43 @@ export async function ensureSchema(): Promise<void> {
         ADD COLUMN IF NOT EXISTS "delivery_checked_at" timestamp with time zone;
     `);
 
+    // Fase 1 anti-phishing (27/11/2026): trava de idempotência no disparo.
+    // claimed_at reserva o alvo antes do envio — reenvio duplo ou disparo
+    // simultâneo (tela + CISO) pulam quem já está reservado. A reserva expira
+    // em 15 min (ver lib/phishingDelivery.ts), para retomar após reinício.
+    await db.execute(sql`
+      ALTER TABLE IF EXISTS "phishing_campaign_targets"
+        ADD COLUMN IF NOT EXISTS "claimed_at" timestamp with time zone;
+    `);
+
+    // Dedup estrutural: um alvo por (campanha, funcionário) e um evento por
+    // (alvo, tipo). Sem isso, cliques simultâneos ("arrived" + "interact")
+    // podiam gerar linhas repetidas. Base atual não tem duplicados (conferido).
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS "phishing_campaign_targets_campaign_employee_uq"
+        ON "phishing_campaign_targets" ("campaign_id", "employee_id");
+    `);
+    await db.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS "phishing_events_target_type_uq"
+        ON "phishing_events" ("target_id", "event_type");
+    `);
+
+    // Log de auditoria imutável dos disparos (RBAC): quem disparou, papel,
+    // tenant, campanha e quando. Append-only — nenhuma rota faz UPDATE/DELETE.
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "phishing_dispatch_audit" (
+        "id" bigserial PRIMARY KEY,
+        "campaign_id" uuid,
+        "tenant_id" uuid,
+        "actor_email" text,
+        "actor_role" text,
+        "actor_source" text NOT NULL DEFAULT 'audit-ui',
+        "action" text NOT NULL,
+        "detail" jsonb,
+        "created_at" timestamp with time zone NOT NULL DEFAULT now()
+      );
+    `);
+
     logger.info("Schema bootstrap: OK");
   } catch (err) {
     logger.error({ err }, "Schema bootstrap failed");

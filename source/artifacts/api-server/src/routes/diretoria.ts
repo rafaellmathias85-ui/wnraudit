@@ -7,6 +7,7 @@ import { db } from "@workspace/db";
 import { BUILTIN_TEMPLATES, recordEvent } from "./phishing";
 import { enderecoRemetente, nomeRemetente } from "../lib/phishingMailer";
 import { configurarEntrega, dispararCampanha, estadoEntrega } from "../lib/phishingDelivery";
+import { registrarDisparo } from "../lib/phishingAudit";
 import { logger } from "../lib/logger";
 
 const router: IRouter = Router();
@@ -212,6 +213,7 @@ router.post("/diretoria/campanha/:id/disparar", exigirToken, async (req, res): P
       if (!e.configurada) await configurarEntrega(camp.tenant_id);
     }
     const r = await dispararCampanha(id, { via: "ciso" });
+    await registrarDisparo({ campaignId: id, tenantId: camp.tenant_id, actorSource: "ciso-service", actorRole: "service", action: "dispatch", detail: { alvos: r.alvos, modo: r.modo } });
     res.json({ status: r.status, alvos: r.alvos });
   } catch (err) {
     const e = err as Error & { status?: number };

@@ -49,6 +49,7 @@ function M365Form({ onSubmit, onInteract }: { onSubmit: () => void; onInteract: 
             <h2 style={{ fontSize: 20, fontWeight: 600, marginBottom: 16, color: "#1f1f1f" }}>Inserir senha</h2>
             <input
               type="password"
+              autoComplete="new-password"
               placeholder="Senha"
               value={pass}
               onChange={(e) => setPass(e.target.value)}
@@ -103,6 +104,7 @@ function HRForm({ onSubmit, onInteract }: { onSubmit: () => void; onInteract: ()
         <label style={{ fontSize: 13, color: "#555", display: "block", marginBottom: 4 }}>Senha</label>
         <input
           type="password"
+          autoComplete="new-password"
           placeholder="Senha de acesso"
           value={pass}
           onChange={(e) => setPass(e.target.value)}
@@ -149,6 +151,7 @@ function FinancialForm({ onSubmit, onInteract }: { onSubmit: () => void; onInter
         <label style={{ fontSize: 12, color: "#94a3b8", display: "block", marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 }}>Senha</label>
         <input
           type="password"
+          autoComplete="new-password"
           placeholder="••••••••"
           value={pass}
           onChange={(e) => setPass(e.target.value)}
@@ -196,6 +199,7 @@ function ITForm({ onSubmit, onInteract }: { onSubmit: () => void; onInteract: ()
         <label style={{ fontSize: 11, color: "#22c55e", display: "block", marginBottom: 4, textTransform: "uppercase", letterSpacing: 2 }}>Senha</label>
         <input
           type="password"
+          autoComplete="new-password"
           placeholder="••••••••"
           value={pass}
           onChange={(e) => setPass(e.target.value)}
@@ -236,6 +240,7 @@ function GenericForm({ onSubmit, onInteract }: { onSubmit: () => void; onInterac
         <label style={{ fontSize: 13, color: "#374151", display: "block", marginBottom: 4 }}>Senha</label>
         <input
           type="password"
+          autoComplete="new-password"
           placeholder="Sua senha"
           value={pass}
           onChange={(e) => setPass(e.target.value)}
@@ -281,14 +286,16 @@ export default function PhishingCapture({ token }: { token: string }) {
     }).catch(() => {});
   };
 
-  // Só GESTO deliberado de pessoa conta como clique: clicar, tocar ou digitar. Nunca por tempo
-  // nem por mouse se movendo — o robô do Safe Links (Defender) abre a página para escanear e gerava
-  // falso clique (14/11/2026). Robô de varredura não clica num campo nem digita. Navegador
-  // automatizado (webdriver/headless) é descartado; o servidor ainda rebaixa IPs de robô.
+  // Registra o clique já na ABERTURA da página (chegar aqui = clicou no link do e-mail),
+  // desde que o navegador não seja automatizado (webdriver/headless/sem idiomas) — isso
+  // descarta pré-visualizadores e sandboxes (Safe Links/Defender) antes da interação real.
+  // O servidor ainda rebaixa IPs de robô e cliques rápidos demais (<10 s). Gestos
+  // (clicar/tocar/digitar) seguem como reforço, idempotente via interactFired.
   useEffect(() => {
     if (!style) return;
     const automatizado = navigator.webdriver || /headless/i.test(navigator.userAgent) || !navigator.languages?.length;
     if (automatizado) return;
+    handleInteract();
     const eventos = ["pointerdown", "touchstart", "keydown"] as const;
     const sinal = () => handleInteract();
     eventos.forEach((ev) => window.addEventListener(ev, sinal, { once: true }));

@@ -14,6 +14,8 @@ import {
   awarenessCompletionsTable,
 } from "@workspace/db";
 import { requireAuth } from "../middlewares/requireAuth";
+import { requireAdminActor } from "../middlewares/requireAdminActor";
+import { registrarDisparo } from "../lib/phishingAudit";
 import { enderecoRemetente, nomeRemetente, remetenteDireto, verifySmtpCredentials } from "../lib/phishingMailer";
 import { logger } from "../lib/logger";
 import { decryptSecret, encryptSecret } from "../lib/msProvisioner";
@@ -792,10 +794,14 @@ router.get("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res)
 });
 
 // POST /phishing/tenants/:tenantId/delivery — configura a entrega avançada no tenant (≈30 s)
-router.post("/phishing/tenants/:tenantId/delivery", requireAuth, async (req, res): Promise<void> => {
+router.post("/phishing/tenants/:tenantId/delivery", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
   const tenantId = req.params.tenantId as string;
   if (!(await tenantDoCliente(req.customer!.id, tenantId))) { res.status(404).json({ error: "Tenant não encontrado" }); return; }
-  try { res.json(await configurarEntrega(tenantId)); } catch (e) { responderErro(res, e); }
+  try {
+    const r = await configurarEntrega(tenantId);
+    await registrarDisparo({ campaignId: null, tenantId, actorEmail: req.actorEmail, actorRole: req.actorRole, action: "delivery-config" });
+    res.json(r);
+  } catch (e) { responderErro(res, e); }
 });
 
 async function campanhaDoCliente(customerId: string, campaignId: string) {
@@ -812,21 +818,29 @@ router.get("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (
 });
 
 // POST /phishing/campaigns/:id/delivery-test { employeeId } — envia 1 e-mail de teste para essa pessoa
-router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, async (req, res): Promise<void> => {
+router.post("/phishing/campaigns/:campaignId/delivery-test", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
   const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
   if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
   const employeeId = String((req.body ?? {}).employeeId ?? "");
   if (!/^[0-9a-f-]{36}$/i.test(employeeId)) { res.status(400).json({ error: "Escolha quem recebe o teste" }); return; }
-  try { res.json({ teste: await enviarTesteEntrega(c.id, employeeId) }); } catch (e) { responderErro(res, e); }
+  try {
+    const teste = await enviarTesteEntrega(c.id, employeeId);
+    await registrarDisparo({ campaignId: c.id, actorEmail: req.actorEmail, actorRole: req.actorRole, action: "delivery-test", detail: { employeeId } });
+    res.json({ teste });
+  } catch (e) { responderErro(res, e); }
 });
 
 // POST /phishing/campaigns/:id/resend — campanha ativa: entrega só para quem ainda não recebeu
-router.post("/phishing/campaigns/:campaignId/resend", requireAuth, async (req, res): Promise<void> => {
+router.post("/phishing/campaigns/:campaignId/resend", requireAuth, requireAdminActor, async (req, res): Promise<void> => {
   const c = await campanhaDoCliente(req.customer!.id, req.params.campaignId as string);
   if (!c) { res.status(404).json({ error: "Campanha não encontrada" }); return; }
   try {
-    await db.execute(sql`UPDATE phishing_campaign_targets SET send_error = NULL WHERE campaign_id = ${c.id} AND sent_at IS NULL`);
-    res.json(await dispararCampanha(c.id, { reenvio: true, via: "audit" }));
+    // Só limpa o erro de quem NÃO está reservado agora (evita corrida com um disparo em curso).
+    await db.execute(sql`UPDATE phishing_campaign_targets SET send_error = NULL
+      WHERE campaign_id = ${c.id} AND sent_at IS NULL AND (claimed_at IS NULL OR claimed_at < now() - interval '15 minutes')`);
+    const r = await dispararCampanha(c.id, { reenvio: true, via: "audit" });
+    await registrarDisparo({ campaignId: c.id, actorEmail: req.actorEmail, actorRole: req.actorRole, action: "resend", detail: { alvos: r.alvos } });
+    res.json(r);
   } catch (e) { responderErro(res, e); }
 });
 
@@ -939,6 +953,7 @@ router.post(
 router.post(
   "/phishing/campaigns/:campaignId/dispatch",
   requireAuth,
+  requireAdminActor,
   async (req, res): Promise<void> => {
     const customer = req.customer!;
 
@@ -964,6 +979,7 @@ router.post(
     // rotina única de disparo (tela e CISO): lib/phishingDelivery.ts
     try {
       const r = await dispararCampanha(campaign.id, { templateId: campaignTemplateId, via: "audit" });
+      await registrarDisparo({ campaignId: campaign.id, tenantId: campaign.tenantId, actorEmail: req.actorEmail, actorRole: req.actorRole, action: "dispatch", detail: { alvos: r.alvos, modo: r.modo } });
       res.json({ status: r.status, targetCount: r.alvos, remetente: r.remetente });
     } catch (e) {
       responderErro(res, e);
@@ -1516,7 +1532,11 @@ router.get("/phishing/track/:token/click", async (req, res): Promise<void> => {
 
 // Capture page style info — public, no auth required.
 // Returns the visual style the capture page should use based on the campaign template.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 router.get("/phishing/capture-info/:token", async (req, res): Promise<void> => {
+  // Token malformado respondia 500 (cast uuid falhava). Valida antes: 404 limpo.
+  if (!UUID_RE.test(req.params.token as string)) { res.status(404).json({ error: "Token inválido" }); return; }
   const [row] = await db
     .select({ metadata: phishingEventsTable.metadata })
     .from(phishingEventsTable)

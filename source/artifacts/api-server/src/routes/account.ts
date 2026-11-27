@@ -16,7 +16,9 @@ router.get("/me", requireAuth, async (req, res): Promise<void> => {
     role: customer.role,
     createdAt: customer.createdAt,
   });
-  res.json(data);
+  // actorRole: papel de quem entrou (ADMIN→super_admin / SUPPORT→user). A tela usa
+  // para esconder os botões de disparo de quem é só leitura. Fora do schema parseado.
+  res.json({ ...data, actorRole: req.actorRole ?? null });
 });
 
 export default router;

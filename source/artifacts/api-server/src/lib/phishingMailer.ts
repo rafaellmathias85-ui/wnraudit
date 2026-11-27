@@ -109,7 +109,9 @@ export function injectTracking(html: string, token: string, baseUrl: string): st
   // Sem link de "reportar" no e-mail (13/11/2026): ele entregava o teste e ensinava a
   // clicar em link de e-mail suspeito. Reportar = encaminhar o e-mail para o TI; o
   // Helpdesk reconhece o link de rastreio no encaminhamento e registra o reporte.
-  const corpo = html.replace(/\{\{PHISHING_LINK\}\}/g, clickUrl).replace(/\{\{REPORT_LINK\}\}/g, clickUrl);
+  // {{REPORT_LINK}} é removido (não vira link de clique): reportar = encaminhar ao
+  // TI. Antes virava o clickUrl, então "reportar" contava como clique (falso positivo).
+  const corpo = html.replace(/\{\{PHISHING_LINK\}\}/g, clickUrl).replace(/\{\{REPORT_LINK\}\}/g, "#");
   return corpo.includes("{{TRACKING_PIXEL}}") ? corpo.replace(/\{\{TRACKING_PIXEL\}\}/g, pixelTag) : corpo + pixelTag;
 }
 

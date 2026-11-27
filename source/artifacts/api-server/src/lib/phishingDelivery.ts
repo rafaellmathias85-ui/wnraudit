@@ -29,9 +29,21 @@ function remetentesRastreio(de: string): string {
   return [...lista].join(",");
 }
 
-/** Base pública do rastreio (ex.: https://wticorp.com.br/audit). */
+/**
+ * Base pública das páginas de simulação e dos links de rastreio.
+ * Sem domínio fixo no código (Fase 1): usa o domínio dedicado de simulação
+ * PHISHING_LANDING_BASE_URL quando definido; senão, FRONTEND_BASE_URL. Manter as
+ * landing pages num domínio separado do institucional evita que um bloqueio de
+ * reputação (Safe Browsing/SmartScreen) atinja o site/Helpdesk. Ver o guia de DNS.
+ */
 export function baseRastreio(): string {
-  return process.env.FRONTEND_BASE_URL?.replace(/\/wnraudit\/?$/, "").replace(/\/$/, "") || "https://wticorp.com.br/audit";
+  const bruto = process.env.PHISHING_LANDING_BASE_URL || process.env.FRONTEND_BASE_URL;
+  if (!bruto) {
+    throw new Error(
+      "Defina PHISHING_LANDING_BASE_URL (domínio dedicado de simulação) ou FRONTEND_BASE_URL no .env do Audit.",
+    );
+  }
+  return bruto.replace(/\/wnraudit\/?$/, "").replace(/\/$/, "");
 }
 
 /** URLs de simulação liberadas na entrega avançada (links do e-mail e páginas do Audit). */
@@ -376,7 +388,12 @@ export async function dispararCampanha(campaignId: string, opts: { templateId?: 
   }
 
   if (!opts.reenvio) {
-    await db.execute(sql`UPDATE phishing_campaigns SET status = 'active', started_at = now(), updated_at = now(), sender_email = ${remetente} WHERE id = ${campaignId}`);
+    // Ativação atômica: só um disparo vence a corrida. Se outro (tela x CISO, ou
+    // dois cliques) já ativou entre a checagem do topo e aqui, este para sem reenviar.
+    const ativou = await umaLinha(sql`UPDATE phishing_campaigns
+      SET status = 'active', started_at = now(), updated_at = now(), sender_email = ${remetente}
+      WHERE id = ${campaignId} AND status <> 'active' RETURNING id`);
+    if (!ativou) throw Object.assign(new Error("Campanha já está ativa"), { status: 409 });
   }
   const base = baseRastreio();
   const noMicrosoft = new Map<string, boolean>();
@@ -384,6 +401,13 @@ export async function dispararCampanha(campaignId: string, opts: { templateId?: 
   void (async () => {
     let enviados = alvos.length - pendentes.length;
     for (const a of pendentes) {
+      // Reserva o alvo antes de enviar (idempotência): reenvio duplo ou disparo
+      // simultâneo (tela x CISO) pulam quem já está reservado ou enviado. A
+      // reserva expira em 15 min para retomar após um reinício no meio do laço.
+      const reservado = await umaLinha(sql`UPDATE phishing_campaign_targets SET claimed_at = now()
+        WHERE id = ${a.id} AND sent_at IS NULL
+          AND (claimed_at IS NULL OR claimed_at < now() - interval '15 minutes') RETURNING id`);
+      if (!reservado) continue;
       try {
         if (gravacao) {
           const dom = String(a.email).split("@")[1]!.toLowerCase();
@@ -407,7 +431,8 @@ export async function dispararCampanha(campaignId: string, opts: { templateId?: 
           VALUES (${a.id}, 'sent', ${JSON.stringify({ captureStyle: a.category ?? "generic", via: opts.via ?? "audit", modo: gravacao ? "gravacao" : "smtp" })}::jsonb)`);
       } catch (err) {
         const msg = (err as Error).message?.slice(0, 300) ?? "falha no envio";
-        await db.execute(sql`UPDATE phishing_campaign_targets SET send_error = ${msg} WHERE id = ${a.id}`);
+        // Libera a reserva (claimed_at = NULL) para o "Reenviar" tentar de novo.
+        await db.execute(sql`UPDATE phishing_campaign_targets SET send_error = ${msg}, claimed_at = NULL WHERE id = ${a.id}`);
         logger.error({ err, targetId: a.id }, "Falha ao entregar e-mail de simulação");
       }
       await pausa(gravacao ? 300 : 1000);
@@ -427,7 +452,10 @@ export async function dispararCampanha(campaignId: string, opts: { templateId?: 
 export async function sincronizarFuncionarios(customerId: string, tenantId: string, accessToken: string) {
   type GraphUser = { displayName?: string; mail?: string; userPrincipalName?: string; department?: string };
   const users: GraphUser[] = [];
-  let next: string | null = "https://graph.microsoft.com/v1.0/users?$select=displayName,mail,userPrincipalName,department,accountEnabled&$top=999&$filter=accountEnabled eq true";
+  // Só membros da própria empresa: userType eq 'Member' exclui convidados/externos
+  // (B2B). Antes, um convidado com o campo mail preenchido entrava como alvo —
+  // phishing simulado para fora da empresa, sem autorização (Fase 1, A2).
+  let next: string | null = "https://graph.microsoft.com/v1.0/users?$select=displayName,mail,userPrincipalName,department,accountEnabled,userType&$top=999&$filter=accountEnabled eq true and userType eq 'Member'";
   while (next) {
     const r = await fetch(next, { headers: { Authorization: `Bearer ${accessToken}` } });
     if (!r.ok) throw new Error("Falha ao buscar usuários no Microsoft Graph.");
